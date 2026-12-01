@@ -241,6 +241,8 @@ class Handler(BaseHTTPRequestHandler):
                 if editor.count > 200:
                     raise EditError("在线版单份文档最多 200 页，请先提取需要的页面。")
                 editor.history_limit = PUBLIC_HISTORY
+                editor.result_limit = PUBLIC_HISTORY
+                editor.page_limit = 200
             self.doc_id = secrets.token_urlsafe(18)
             self.editor = editor
             self.server.documents[self.doc_id] = editor

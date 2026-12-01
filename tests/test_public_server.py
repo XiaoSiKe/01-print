@@ -88,10 +88,20 @@ class PublicServerTests(unittest.TestCase):
     def test_history_limit_rejects_oversized_changes_without_losing_original(self):
         editor = Editor(demo_pdf())
         original = editor.data
-        editor.history_limit = 1
+        editor.result_limit = 1
         with fitz.open(stream=original) as pdf, self.assertRaises(EditError):
             editor.commit(pdf)
         self.assertEqual(editor.data, original)
+        self.assertEqual(editor.revision, 0)
+
+    def test_page_limit_rejects_merge_or_insert_without_losing_original(self):
+        editor = Editor(demo_pdf())
+        original = editor.data
+        editor.page_limit = 2
+        with self.assertRaises(EditError):
+            editor.change_page({"page": 0, "action": "insert", "revision": 0})
+        self.assertEqual(editor.data, original)
+        self.assertEqual(editor.count, 2)
         self.assertEqual(editor.revision, 0)
 
 

@@ -4,3 +4,6 @@ __pycache__/
 .DS_Store
 node_modules/
 static/local-instance.json
+.env
+.env.*
+.local/

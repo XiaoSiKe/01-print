@@ -128,6 +128,8 @@ class Editor:
         self.revision = 0
         self.image_uses = None
         self.history_limit = 180 * 1024 ** 2
+        self.result_limit = None
+        self.page_limit = None
 
     @property
     def data(self):
@@ -173,8 +175,10 @@ class Editor:
 
     def commit(self, doc):
         data = doc.tobytes(garbage=4, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-        if len(data) > self.history_limit:
+        if self.result_limit and len(data) > self.result_limit:
             raise EditError("编辑结果超过当前工作室的内存上限，请减少合并页面或改用本机版本。")
+        if self.page_limit and doc.page_count > self.page_limit:
+            raise EditError(f"在线版单份文档最多 {self.page_limit} 页，请先提取需要的页面。")
         self.history = self.history[:self.position + 1] + [(data, doc.page_count, self.revision + 1)]
         # Bound undo memory by both count and bytes. Always keep the current snapshot.
         while len(self.history) > 1 and (len(self.history) > 16 or sum(len(snapshot) for snapshot, _, _ in self.history) > self.history_limit):
