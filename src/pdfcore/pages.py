@@ -9,6 +9,7 @@ reopen -> assert), per CLAUDE rule 10.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 
 import pymupdf
@@ -79,7 +80,7 @@ def reorder(doc: pymupdf.Document, order: Iterable[int]) -> None:
 
 def insert_from(
     doc: pymupdf.Document,
-    src_path: str | Path,
+    src_path: str | Path | pymupdf.Document,
     at: int,
     from_page: int | None = None,
     to_page: int | None = None,
@@ -90,16 +91,15 @@ def insert_from(
     to insert the whole source. ``at == doc.page_count`` appends.
     """
     old_count = doc.page_count
-    src = pymupdf.open(str(src_path))
-    try:
+    # The local web port can insert an already validated in-memory document.
+    source = nullcontext(src_path) if isinstance(src_path, pymupdf.Document) else pymupdf.open(str(src_path))
+    with source as src:
         kwargs: dict[str, int] = {"start_at": at}
         if from_page is not None:
             kwargs["from_page"] = from_page
         if to_page is not None:
             kwargs["to_page"] = to_page
         doc.insert_pdf(src, **kwargs)
-    finally:
-        src.close()
     # Boxes at/after the insertion point shift down by the inserted count.
     inserted = doc.page_count - old_count
     if inserted:

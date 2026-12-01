@@ -884,9 +884,11 @@ def extract_spans(doc: pymupdf.Document, page_index: int) -> list[TextSpan]:
         cx, cy = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
         return not any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in comment_rects)
 
+    # Local web port, 2026-12-01: only spans are needed for the selection layer.
+    flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
     return [
         _span_from_raw(page_index, raw, embedded_by_font, _line_rotation(line), strokes)
-        for block in page.get_text("rawdict")["blocks"]
+        for block in page.get_text("rawdict", flags=flags)["blocks"]
         for line in block.get("lines", ())
         for raw in line["spans"]
         if outside_comments(raw)

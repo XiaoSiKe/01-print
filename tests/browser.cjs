@@ -1,0 +1,294 @@
+const assert = require("node:assert/strict");
+const { spawn, execFileSync } = require("node:child_process");
+const { once } = require("node:events");
+const { mkdtemp, rm } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const path = require("node:path");
+const readline = require("node:readline");
+const { chromium } = require("playwright-core");
+
+const root = path.resolve(__dirname, "..");
+const python = process.env.PYTHON || path.join(root, ".venv", "bin", "python");
+const sample = path.join(root, "samples", "形态研究.pdf");
+
+async function previewRecovery(browser, url) {
+  const page = await browser.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(url);
+    await page.click("#demo");
+    await page.waitForSelector(".object-hit");
+    const previous = new URL(await page.locator("#page-image").getAttribute("src"), url).searchParams.get("doc");
+    const status = id => page.request.get(url + "/api/info?doc=" + id).then(r => r.status());
+    await page.click('[data-mode="review"]');
+    assert(await page.locator("#review-note").isDisabled());
+    await page.click("#sticky-top");
+    assert(await page.locator("#review-note").isEnabled());
+    await page.click('[data-mode="text"]');
+    await page.click('.object-hit[title*="会议时间"]');
+    await page.fill("#text-content", "预览恢复测试");
+
+    const previewPattern = "**/api/preview?**";
+    let requestedDocument;
+    const failPreview = route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.has("thumb")) return route.continue();
+      requestedDocument = params.get("doc");
+      return route.abort();
+    };
+    await page.route(previewPattern, failPreview);
+    const discarded = page.waitForResponse(r => new URL(r.url()).pathname === "/api/close");
+    await page.locator("#pdf-file").setInputFiles(sample);
+    await discarded;
+    assert.notEqual(requestedDocument, previous);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.equal(await status(previous), 200);
+    assert.equal(await status(requestedDocument), 400);
+    assert.equal(await page.locator("#text-content").inputValue(), "预览恢复测试");
+    assert.equal(new URL(await page.locator("#page-image").getAttribute("src"), url).searchParams.get("doc"), previous);
+
+    await page.click("#apply");
+    await page.waitForSelector("#preview-retry");
+    assert.equal(await page.locator(".object-hit").count(), 0);
+    assert(!(await page.locator("#page-wrap").isVisible()));
+    assert(await page.locator('[data-mode="text"]').isDisabled());
+    assert(await page.locator("#export").isEnabled());
+    await page.unroute(previewPattern);
+    await page.click("#preview-retry");
+    await page.waitForSelector('.object-hit[title*="预览恢复测试"]');
+
+    await page.route(previewPattern, failPreview);
+    await page.reload();
+    await page.waitForSelector("#preview-retry");
+    await page.unroute(previewPattern);
+    await page.click("#preview-retry");
+    await page.waitForSelector('.object-hit[title*="预览恢复测试"]');
+    await page.locator("#pdf-file").setInputFiles(sample);
+    await page.waitForSelector('.object-hit[title*="会议时间"]');
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.equal(await status(previous), 400);
+    await page.click("#close");
+  } finally {
+    await page.close();
+  }
+}
+
+async function run() {
+  const dir = await mkdtemp(path.join(tmpdir(), "studio-test-"));
+  const server = spawn(python, ["app.py", "--no-browser", "--port", "0", ...(process.env.PUBLIC_ORIGIN ? ["--public-origin", process.env.PUBLIC_ORIGIN] : [])], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
+  const stopped = once(server, "exit");
+  let browser;
+  try {
+    const lines = readline.createInterface({ input: server.stdout });
+    const [first] = await Promise.race([
+      once(lines, "line"),
+      stopped.then(() => { throw new Error("测试服务启动失败"); }),
+    ]);
+    const url = first.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    lines.close();
+    browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: "chrome" });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, colorScheme: "light", acceptDownloads: true });
+    const errors = [];
+    const external = [];
+    page.on("pageerror", err => errors.push(err.message));
+    page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+    await page.route("**/*", route => {
+      if (route.request().url().startsWith(url + "/")) return route.continue();
+      external.push(route.request().url());
+      return route.abort();
+    });
+    page.on("dialog", dialog => dialog.accept());
+    const ready = () => page.waitForFunction(() => !document.body.classList.contains("busy"));
+    const click = async selector => { await page.locator(selector).click(); await ready(); };
+    const fits = async () => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const thumbnails = () => page.locator(".page-thumb").count();
+
+    await page.goto(url);
+    await fits();
+    assert(await page.locator(".header .brand-light").isVisible());
+    assert.match(await page.locator('.header .brand-light img:visible').getAttribute("src"), /huoye-(lockup|name)-black\.svg/);
+    assert((await page.locator(".header .brand-light").boundingBox()).width >= 180);
+    assert.equal(await page.locator('.community-credit').getAttribute('href'), 'https://club.01aiedu.com/');
+    assert.equal(await page.locator('.author-credit img').getAttribute('alt'), '零一扬头像');
+    await click("#theme-toggle");
+    await page.reload();
+    assert(await page.locator(".header .brand-dark").isVisible());
+    assert.match(await page.locator('link[rel="icon"]').getAttribute("href"), /huoye-symbol-white\.svg/);
+    assert.equal(await page.locator("#theme-toggle").getAttribute("aria-pressed"), "true");
+    await click("#help");
+    assert(await page.locator("#help-panel").isVisible());
+    await page.keyboard.press("Escape");
+    assert(!(await page.locator("#help-panel").isVisible()));
+    await click("#demo");
+    assert.equal(await thumbnails(), 2);
+    assert(await page.locator("#page-image").evaluate(img => img.complete && img.naturalWidth > 0));
+
+    await click('.object-hit[title*="会议时间"]');
+    await page.fill("#text-content", "会议时间：周五下午");
+    await click("#apply");
+    assert.equal(await page.locator('.object-hit[title*="周五下午"]').count(), 1);
+    await click("#undo");
+    assert.equal(await page.locator('.object-hit[title*="周五下午"]').count(), 0);
+    await click("#redo");
+    await page.reload();
+    await page.waitForSelector('.object-hit[title*="周五下午"]');
+    await ready();
+
+    await click('[data-mode="image"]');
+    await click('.object-hit[data-kind="image"]');
+    await page.locator("#image-file").setInputFiles(path.join(root, "static", "sample-cover.png"));
+    await ready();
+    await click('[data-mode="pages"]');
+    await click('[data-page-action="insert"]');
+    assert.equal(await thumbnails(), 3);
+    await click('[data-page-action="rotate"]');
+    await click('[data-mode="add"]');
+    await page.locator("#object-layer").click({ position: { x: 30, y: 35 } });
+    await page.fill("#text-content", "新增备注");
+    await click("#apply");
+    await click('[data-mode="pages"]');
+    await click('[data-page-action="delete"]');
+    assert.equal(await thumbnails(), 2);
+    await click("#undo");
+    assert.equal(await thumbnails(), 3);
+
+    const downloadPromise = page.waitForEvent("download");
+    await click("#export");
+    const download = await downloadPromise;
+    assert.equal(download.suggestedFilename(), "形态研究-已编辑.pdf");
+    const output = path.join(dir, download.suggestedFilename());
+    await download.saveAs(output);
+    execFileSync(python, ["-c", [
+      "import sys, pymupdf as f",
+      "with f.open(sys.argv[1]) as doc:",
+      "    assert len(doc) == 3 and doc[1].rotation == 90",
+      "    assert '新增备注' in doc[1].get_text()",
+      "    assert '会议时间：周五下午' in doc[0].get_text()",
+      "    assert '2026 年 12 月 01 日' not in doc[0].get_text()",
+      "    assert doc[0].get_image_info()[0]['width'] == 833",
+      "with f.open(sys.argv[2]) as original:",
+      "    assert len(original) == 2 and '2026 年 12 月 01 日' in original[0].get_text()",
+    ].join("\n"), output, sample]);
+
+    await click("#close");
+    const chooserPromise = page.waitForEvent("filechooser");
+    await page.click("#choose");
+    await (await chooserPromise).setFiles(output);
+    await page.waitForSelector('.object-hit[title*="周五下午"]');
+    await ready();
+    assert.equal(await thumbnails(), 3);
+    await fits();
+    const scanPath = path.join(dir, "扫描测试.pdf");
+    execFileSync(python, ["-c", "from tests.test_conversions import scanned_pdf; import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(scanned_pdf())", scanPath], { cwd: root });
+    await click('[data-mode="pages"]');
+    const mergeChooser = page.waitForEvent("filechooser");
+    await page.click("#merge");
+    await (await mergeChooser).setFiles(scanPath);
+    await page.waitForFunction(() => document.querySelectorAll(".page-thumb").length === 4);
+    await ready();
+    await click('[data-page-action="later"]');
+    assert.equal(await page.locator('[aria-current="page"]').getAttribute("data-page"), "2");
+    await click('[data-page-action="earlier"]');
+    assert.equal(await page.locator('[aria-current="page"]').getAttribute("data-page"), "1");
+    await click('[data-mode="text"]');
+    await click("#scan-word");
+    assert.equal(await page.locator("#convert-scope").inputValue(), "current");
+
+    const getExport = async () => {
+      const next = page.waitForEvent("download");
+      await click("#convert-download");
+      const file = await next;
+      const target = path.join(dir, file.suggestedFilename());
+      await file.saveAs(target);
+      return target;
+    };
+    const wordFile = await getExport();
+    await click("#convert");
+    await click('label:has(input[value="pdf"])');
+    await page.selectOption("#convert-scope", "custom");
+    await page.fill("#convert-range", "4,1");
+    const extracted = await getExport();
+    await click("#convert");
+    await click('label:has(input[value="text"])');
+    await page.selectOption("#convert-scope", "current");
+    const textFile = await getExport();
+    await click("#convert");
+    await click('label:has(input[value="png"])');
+    const pngFile = await getExport();
+    execFileSync(python, ["-c", [
+      "from pathlib import Path",
+      "import sys, pymupdf as f",
+      "from docx import Document",
+      "word = Document(sys.argv[1])",
+      "assert any('OFFLINE EDITABLE TEXT' in p.text for p in word.paragraphs)",
+      "with f.open(sys.argv[2]) as pdf:",
+      "    assert len(pdf) == 2 and 'Field notes' in pdf[0].get_text()",
+      "    assert '周五下午' in pdf[1].get_text()",
+      "assert '本地文字识别' in ''.join(Path(sys.argv[3]).read_text(encoding='utf-8-sig').split())",
+      "pic = f.Pixmap(sys.argv[4]); assert pic.width > pic.height",
+    ].join("\n"), wordFile, extracted, textFile, pngFile]);
+    await click('[data-mode="review"]');
+    await page.fill("#query", "STUDIO ARCHIVE");
+    await click("#search-form button");
+    assert.match(await page.locator("#search-status").textContent(), /1 \/ 2/);
+    await click("#next-hit");
+    assert.equal(await page.locator('[aria-current="page"]').getAttribute("data-page"), "3");
+    await page.fill("#review-note", "核对页眉");
+    await click("#save-mark");
+    assert.match(await page.locator("#marks-list").textContent(), /核对页眉/);
+    await click(".mark-hit");
+    await page.fill("#review-note", "页眉已确认");
+    await click("#save-mark");
+    await click("#sticky-top");
+    await page.fill("#review-note", "请确认第二段文字");
+    await click("#save-mark");
+    assert.equal(await page.locator(".mark-row").count(), 2);
+    await click(".mark-row:last-child");
+    await click("#delete-mark");
+    assert.equal(await page.locator(".mark-row").count(), 1);
+    await click("#undo");
+    assert.equal(await page.locator(".mark-row").count(), 2);
+    await click('[data-mode="pages"]');
+    await click("#number-pages");
+    await page.fill("#number-range", "1,4");
+    await page.fill("#number-start", "91");
+    await click('#number-form [type="submit"]');
+    const reviewedDownload = page.waitForEvent("download");
+    await click("#export");
+    const reviewedFile = path.join(dir, "reviewed.pdf");
+    await (await reviewedDownload).saveAs(reviewedFile);
+    execFileSync(python, ["-c", [
+      "import pymupdf as f, sys",
+      "with f.open(sys.argv[1]) as doc:",
+      "    assert doc[0].search_for('91') and doc[3].search_for('92')",
+      "    assert {a.info['content'] for a in doc[3].annots()} == {'页眉已确认', '请确认第二段文字'}",
+    ].join("\n"), reviewedFile]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fits();
+    await click('.page-thumb[data-page="2"]');
+    await click("#close");
+    await fits();
+    assert(await page.locator("#choose").isVisible());
+    const quickOpen = page.waitForEvent("filechooser");
+    await page.click('[data-intent="word"]');
+    await (await quickOpen).setFiles(sample);
+    await page.waitForSelector("#convert-panel[open]");
+    assert.equal(await page.locator('input[name="format"]:checked').inputValue(), "word");
+    await click("#convert-close");
+    await fits();
+    await click("#theme-toggle");
+    assert(await page.locator(".header .brand-light").isVisible());
+    assert.equal(await page.locator("#page-image").evaluate(img => getComputedStyle(img).filter), "none");
+    await click("#close");
+    await previewRecovery(browser, url);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    console.log("浏览器验证通过：说明、示例、原文修改、换图、增删旋转页、新增中文、撤销重做、刷新恢复、下载回读、文件选择、中英文 OCR 转 Word、合并、调序、选页 PDF、TXT、PNG、横版标识与主题记忆、跨页查找、批注读写、连续页码、首页快捷入口及窄屏布局。全部网页请求均在本机。");
+  } finally {
+    if (browser) await browser.close();
+    server.kill();
+    await stopped;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+run().catch(err => { console.error(err); process.exitCode = 1; });
