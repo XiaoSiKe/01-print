@@ -1,4 +1,4 @@
-<h1 align="center"><img src="static/brand/huoye-symbol-black.svg" width="36" alt="零一活页双扣图标"> 01-print · 零一活页</h1>
+<h1 align="center">🖨️ 01-print · 零一活页</h1>
 
 <p align="center">每一页，都有改写的余地。</p>
 
