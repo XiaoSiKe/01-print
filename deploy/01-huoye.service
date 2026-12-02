@@ -1,5 +1,5 @@
 [Unit]
-Description=01PLAYER Huoye PDF Studio
+Description=01PLAYER 01-print PDF Studio
 After=network.target
 
 [Service]
@@ -7,7 +7,7 @@ Type=simple
 User=01huoye
 Group=01huoye
 WorkingDirectory=/opt/01-huoye/current
-ExecStart=/opt/01-huoye/venv/bin/python app.py --port 8840 --no-browser --public-origin https://print.01aiedu.com
+ExecStart=/opt/01-huoye/current/.venv/bin/python app.py --port 8840 --no-browser --public-origin https://print.01aiedu.com
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20

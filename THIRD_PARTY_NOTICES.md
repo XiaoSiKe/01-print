@@ -1,6 +1,6 @@
 # 开源来源与许可证
 
-本工作室是 [RonnyM82/Open-Source-PDF-Editor](https://github.com/RonnyM82/Open-Source-PDF-Editor/tree/9f0c10dec16b43766bc4a37428c1bd19dae21182) 的网页工作室二次开发，提供本机与服务器两种运行模式。Git 远端名为 `upstream`，本地开发分支为 `local-web`，上游基线提交为 `9f0c10dec16b43766bc4a37428c1bd19dae21182`。本地工作树选取了网页使用的 `src/pdfcore` 引擎模块。
+本工作室是 [RonnyM82/Open-Source-PDF-Editor](https://github.com/RonnyM82/Open-Source-PDF-Editor/tree/9f0c10dec16b43766bc4a37428c1bd19dae21182) 的网页工作室二次开发，提供本机与服务器两种运行模式。Git 远端名为 `upstream`，上游基线提交为 `9f0c10dec16b43766bc4a37428c1bd19dae21182`。仓库仅保留网页使用的 `src/pdfcore` 引擎模块；桌面端、Windows 打包脚本、旧站点和对应测试可从上游固定提交及 Git 历史恢复。
 
 Copyright (C) 2026 PDF Editor contributors. 上游版权声明和 AGPL-3.0-or-later 许可全文保存在 [NOTICE](NOTICE) 与 [LICENSE](LICENSE) 中。NOTICE 保留上游桌面发行版的完整组件清单。
 
@@ -18,8 +18,8 @@ Copyright (C) 2026 PDF Editor contributors. 上游版权声明和 AGPL-3.0-or-la
 
 ## 品牌图形
 
-界面使用本次提供的《零一玩家Logo使用规范.zip》中的官方黑白 SVG。官方横版组合用作产品联署。产品图形、产品字标和浏览器图标来自选定的 02「双扣」方案。来源为零一玩家品牌包，使用范围遵照随包品牌规范。
+界面使用本次提供的《零一玩家Logo使用规范.zip》中的官方黑白 SVG。官方横版组合用作产品联署，GitHub 主页使用官方黑底白标社区横幅 PNG。产品图形、产品字标和浏览器图标来自选定的 02「双扣」方案。来源为零一玩家品牌包，使用范围遵照随包品牌规范。
 
 ## 线上工作室
 
-2026-12-01 增加 HTTPS 反向代理部署、浏览器会话隔离、资源限制及闲置清理，源码发布于 https://github.com/XiaoSiKe/01-huoye 。线上页面提供对应源码入口，网络服务模式适用 AGPL 第 13 条。上游 NOTICE 中的桌面发行版描述保留作历史来源，不代表本工作室的运行模式。
+2026-12-01 增加 HTTPS 反向代理部署、浏览器会话隔离、资源限制及闲置清理，源码发布于 https://github.com/XiaoSiKe/01-print 。线上页面提供对应源码入口，网络服务模式适用 AGPL 第 13 条。上游 NOTICE 中的桌面发行版描述保留作历史来源，不代表本工作室的运行模式。

@@ -25,7 +25,8 @@ STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 100 * 1024 ** 2
 INSTANCE_FILE = STATIC / "local-instance.json"
 API_VERSION = 5
-SOURCE_URL = "https://github.com/XiaoSiKe/01-huoye"
+SOURCE_URL = "https://github.com/XiaoSiKe/01-print"
+REVISION_FILE = Path(__file__).parent / "REVISION"
 PUBLIC_UPLOAD = 20 * 1024 ** 2
 PUBLIC_HISTORY = 32 * 1024 ** 2
 PUBLIC_DOCUMENTS = 4
@@ -142,7 +143,8 @@ class Handler(BaseHTTPRequestHandler):
                                   "mode": "online" if self.server.public_origin else "local",
                                   "max_upload_mb": 20 if self.server.public_origin else 100,
                                   "session_minutes": 30 if self.server.public_origin else None,
-                                  "source": SOURCE_URL})
+                                  "source": SOURCE_URL,
+                                  "revision": REVISION_FILE.read_text().strip() if REVISION_FILE.is_file() else None})
             if url.path.startswith("/api/"):
                 editor = self.document(query)
                 if url.path == "/api/info":

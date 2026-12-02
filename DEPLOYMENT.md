@@ -1,21 +1,21 @@
 # 零一活页部署
 
-正式地址：<https://print.01aiedu.com/>。源码：<https://github.com/XiaoSiKe/01-huoye>。
+正式地址：<https://print.01aiedu.com/>。源码：<https://github.com/XiaoSiKe/01-print>。
 
 ## 运行结构
 
 - 阿里云 ECS：`47.106.14.254`；DNS 为 `print` 的 A 记录。
 - 应用：`/opt/01-huoye/current`，发布版本放 `/opt/01-huoye/releases/<提交号>`。
-- 独立 Python 环境：`/opt/01-huoye/venv`，运行用户 `01huoye`。
+- 每个发布版本自带 `.venv`，运行用户 `01huoye`；旧版 `/opt/01-huoye/venv` 留作首次升级回退。
 - systemd：`01-huoye.service`；应用仅监听 `127.0.0.1:8840`。
 - Nginx：`/etc/nginx/conf.d/023-01-huoye.conf` 与 `/etc/nginx/snippets/01-huoye-proxy.conf`。
 - HTTPS 证书：`/etc/letsencrypt/live/print.01aiedu.com/`；ACME 目录 `/var/lib/01-huoye/acme`。
 
-配置样本位于 [deploy](deploy/)。部署只操作上述独立资源。同机社区、Shadow、建筑图谱和其他网站使用各自的发布流程。
+仓库名称为 `01-print`；服务器沿用已有的 `01-huoye` 资源名称，避免改名影响现有服务与证书。配置样本位于 [deploy](deploy/)。部署只操作上述独立资源。同机社区、Shadow、建筑图谱和其他网站使用各自的发布流程。
 
 ## 安装
 
-服务器需要 Python 3.10+、Python venv、Nginx 和 Certbot。在独立虚拟环境安装 `requirements.txt`，将应用、静态文件、`src/pdfcore`、示例、模型和许可证复制到新的发布目录。目录由管理员持有、运行用户只读；不上传本机 `.venv`、`node_modules` 或 `static/local-instance.json`。
+服务器需要 Python 3.10+、Python venv、Nginx 和 Certbot。在发布目录的 `.venv` 安装 `requirements.txt`，将应用、静态文件、`src/pdfcore`、示例、模型和许可证复制到新的发布目录。目录由管理员持有、运行用户只读；不上传本机 `.venv`、`node_modules` 或 `static/local-instance.json`。
 
 先设置域名解析，以仅包含 80 端口与 ACME 路径的临时配置申请证书；证书签发后安装完整 Nginx 配置和 systemd 单元：
 
@@ -33,7 +33,13 @@ nginx -t && systemctl reload nginx
 
 ## 发布与回退
 
-本机与 GitHub 检查通过后，将已提交源码打包到独立版本目录，安装锁定依赖，先执行服务器端接口与引擎测试，再把 `current` 原子切换到该目录并重启 `01-huoye.service`。失败时将 `current` 切回前一版本、重启并复核健康接口。保留前一版目录供回退。
+工作流 [ci.yml](.github/workflows/ci.yml) 对 PR 运行后端和浏览器测试；只有 `main` push 且测试通过后才执行 `production` 部署。部署任务互斥，不取消运行中的部署。PR 和普通分支不切换生产。
+
+初始化一次：将 [release.sh](deploy/release.sh) 以 0755 安装为 `/usr/local/sbin/01-print-deploy`，由 root 持有；为 GitHub Actions 生成独立 SSH 密钥。服务器 `authorized_keys` 用 `restrict,command="/usr/local/sbin/01-print-deploy"` 限制此密钥，只允许发布命令。仓库配置 `PRINT_DEPLOY_KEY`、`PRINT_DEPLOY_KNOWN_HOSTS`、`PRINT_DEPLOY_HOST` 三个 Actions secrets，known_hosts 取自已核对的服务器主机公钥。私钥不进入仓库。
+
+脚本只接受 40 位提交 SHA，获取 `01-print/main` 后核对 SHA，拒绝过期候选。源码从该提交打包到独立发布目录，创建独立 Python 环境，安装依赖并运行全部后端测试后，原子切换 `current` 并重启服务；用健康接口的 `revision` 核对实际运行提交，失败则恢复旧 `current`、重启并复核健康。GitHub 再从正式 HTTPS 地址核对提交。保留旧版本和旧环境，不执行全局清理。没有数据库、持久用户文件或迁移步骤。
+
+首次启用新版单元前，给旧发布目录加 `.venv` 软链接指向原共享环境，再安装 systemd 单元并 `daemon-reload`。手动回退时将 `current` 原子切回保留的旧版本、重启 `01-huoye.service`，随后复核 HTTPS 健康接口。若安装或测试阶段失败，尚未切换的候选目录留供排查；查明原因后由管理员处理，再重试。
 
 重启会清空仍在编辑的内存会话；更新前应选择低访问时段。此服务不保存用户 PDF、编辑历史或账户数据库，不提供跨重启恢复。
 

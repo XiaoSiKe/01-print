@@ -11,6 +11,53 @@ const root = path.resolve(__dirname, "..");
 const python = process.env.PYTHON || path.join(root, ".venv", "bin", "python");
 const sample = path.join(root, "samples", "形态研究.pdf");
 
+async function uploadAndProxyErrors(browser, url) {
+  const page = await browser.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.route("**/api/health", route => route.fulfill({ json: {
+      mode: "online", max_upload_mb: 20, api_version: 5,
+    } }));
+    await page.goto(url);
+    await page.waitForFunction(() => document.querySelector("#upload-limit").textContent === "最大 20 MB");
+    await page.route("**/api/demo?**", route => route.fulfill({
+      status: 429, contentType: "text/html", body: "<h1>Too Many Requests</h1>",
+    }));
+    await page.click("#demo");
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.match(await page.locator("#toast").textContent(), /请求过于频繁/);
+    await page.unroute("**/api/demo?**");
+    await page.click("#demo");
+    await page.waitForSelector(".object-hit");
+    await page.click('[data-mode="pages"]');
+    let uploads = 0;
+    await page.route("**/api/merge?**", route => {
+      uploads++;
+      return route.fulfill({ status: 413, contentType: "text/html", body: "<h1>Too Large</h1>" });
+    });
+    await page.locator("#merge-file").setInputFiles({
+      name: "too-large.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(21 * 1024 ** 2),
+    });
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.equal(uploads, 0);
+    assert.match(await page.locator("#toast").textContent(), /20 MB/);
+    await page.locator("#merge-file").setInputFiles({
+      name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes"),
+    });
+    assert.equal(uploads, 0);
+    assert.match(await page.locator("#toast").textContent(), /请选择 PDF/);
+    await page.route("**/api/export?**", route => route.fulfill({
+      status: 502, contentType: "text/html", body: "<h1>Bad Gateway</h1>",
+    }));
+    await page.click("#export");
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.match(await page.locator("#toast").textContent(), /服务暂时不可用/);
+    await page.click("#close");
+  } finally {
+    await page.close();
+  }
+}
+
 async function previewRecovery(browser, url) {
   const page = await browser.newPage();
   page.on("dialog", dialog => dialog.accept());
@@ -280,6 +327,7 @@ async function run() {
     assert(await page.locator(".header .brand-light").isVisible());
     assert.equal(await page.locator("#page-image").evaluate(img => getComputedStyle(img).filter), "none");
     await click("#close");
+    await uploadAndProxyErrors(browser, url);
     await previewRecovery(browser, url);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

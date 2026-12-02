@@ -1,13 +1,5 @@
-"""pdfcore — the headless PDF engine.
+"""Headless PyMuPDF engine used by the web studio; no GUI dependencies.
 
-Pure Python + PyMuPDF. This package must NEVER import Qt/PySide6 (see CLAUDE.md
-for the hard engine/UI boundary rule; a guard test enforces it). All viewing and
-editing operations live here as functions/classes with plain inputs and outputs,
-fully testable with pytest and no GUI.
+Derived from RonnyM82/Open-Source-PDF-Editor. See THIRD_PARTY_NOTICES.md
+for the upstream revision and retained license notices.
 """
-
-# Derived from pyproject.toml [project].version — the single source (see
-# pdfcore/version.py). Never hardcode a version string here again.
-from pdfcore.version import app_version
-
-__version__ = app_version()
