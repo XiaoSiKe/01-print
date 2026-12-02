@@ -133,7 +133,7 @@ const review = {
       note: $("review-note").value, id: target.id, query: target.query, ordinal: target.ordinal,
       xref: target.xref, x: target.x, y: target.y };
     const result = await api("/api/annotation", payload);
-    await showPageChange(result, remove ? "已删除批注，可撤销" : "已保存批注，导出 PDF 后可查看");
+    await showPageChange(result, remove ? "已删除批注，可撤销" : "已保存批注，导出 PDF 后可查看", [result.page]);
   },
   init() {
     $("search-form").addEventListener("submit", event => {
@@ -144,7 +144,7 @@ const review = {
     for (const [id, delta] of [["prev-hit", -1], ["next-hit", 1]]) {
       $(id).addEventListener("click", () => { if (leaveForm()) busy(() => this.step(delta)); });
     }
-    $("review-note").addEventListener("input", () => this.controls());
+    $("review-note").addEventListener("input", () => { this.controls(); updateDocumentState(); });
     $("save-mark").addEventListener("click", () => busy(() => this.save()));
     $("delete-mark").addEventListener("click", () => { if (leaveForm()) busy(() => this.save(true)); });
     $("sticky-top").addEventListener("click", () => {

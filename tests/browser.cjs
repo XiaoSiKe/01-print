@@ -11,6 +11,113 @@ const root = path.resolve(__dirname, "..");
 const python = process.env.PYTHON || path.join(root, ".venv", "bin", "python");
 const sample = path.join(root, "samples", "形态研究.pdf");
 
+async function experienceFlow(browser, url, dir) {
+  const page = await browser.newPage({ acceptDownloads: true });
+  let acceptLeave = false;
+  page.on("dialog", dialog => acceptLeave ? dialog.accept() : dialog.dismiss());
+  try {
+    await page.goto(url);
+    await page.route("**/api/demo?**", async route => {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      await route.continue();
+    });
+    await page.click("#demo");
+    await page.waitForSelector("#work-feedback:not([hidden])");
+    assert.match(await page.locator("#work-message").textContent(), /正在打开 PDF/);
+    await page.waitForSelector(".object-hit");
+    await page.unroute("**/api/demo?**");
+    assert.equal(await page.locator("#zoom").inputValue(), "fit");
+    await page.selectOption("#zoom", "1.25");
+    await page.reload();
+    await page.waitForSelector(".object-hit");
+    assert.equal(await page.locator("#zoom").inputValue(), "1.25");
+    await page.selectOption("#zoom", "fit");
+    await page.fill("#page-jump", "2");
+    await page.press("#page-jump", "Enter");
+    await page.waitForFunction(() => document.querySelector('#pages [aria-current]').dataset.page === "1");
+    let previews = 0;
+    page.on("request", request => {
+      const u = new URL(request.url());
+      if (u.pathname === "/api/preview" && !u.searchParams.has("thumb")) previews++;
+    });
+    await page.click("#prev-page");
+    await page.waitForSelector('.object-hit[title*="会议时间"]');
+    assert.equal(previews, 0, "An unchanged page reuses its decoded preview");
+    await page.click('.object-hit[title*="会议时间"]');
+    await page.fill("#text-content", "会议时间：体验优化");
+    assert.match(await page.locator("#export").textContent(), /应用并导出/);
+    await page.click("#next-page");
+    assert.equal(await page.locator("#page-jump").inputValue(), "1");
+    assert.equal(await page.locator("#text-content").inputValue(), "会议时间：体验优化");
+    const downloaded = page.waitForEvent("download");
+    await page.click("#export");
+    const pdf = path.join(dir, "experience.pdf");
+    await (await downloaded).saveAs(pdf);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.match(await page.locator("#document-state").textContent(), /已导出/);
+    execFileSync(python, ["-c", "import sys,pymupdf; d=pymupdf.open(sys.argv[1]); assert '会议时间：体验优化' in d[0].get_text()", pdf]);
+    await page.click('.object-hit[title*="体验优化"]');
+    await page.fill("#text-content", "太长".repeat(100));
+    let exports = 0;
+    const countExports = request => { if (new URL(request.url()).pathname === "/api/export") exports++; };
+    page.on("request", countExports);
+    await page.click("#export");
+    await page.waitForSelector("#form-error:not([hidden])");
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.equal(exports, 0, "Invalid drafts never download a stale copy");
+    assert.equal(await page.locator("#text-content").inputValue(), "太长".repeat(100));
+    acceptLeave = true;
+    await page.click('[data-mode="review"]');
+    await page.click("#sticky-top");
+    await page.fill("#review-note", "导出前自动保存的便签");
+    assert.match(await page.locator("#export").textContent(), /保存并导出/);
+    const annotated = page.waitForEvent("download");
+    await page.click("#export");
+    const noted = path.join(dir, "experience-note.pdf");
+    await (await annotated).saveAs(noted);
+    execFileSync(python, ["-c", "import sys,pymupdf; d=pymupdf.open(sys.argv[1]); assert any(a.info['content']=='导出前自动保存的便签' for a in d[0].annots())", noted]);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    await page.click('[data-mode="text"]');
+    await page.click('.object-hit[title*="体验优化"]');
+    await page.fill("#text-content", "会议时间：转换携带修改");
+    await page.click("#convert");
+    await page.waitForSelector("#convert-panel[open]");
+    await page.click('label:has(input[value="pdf"])');
+    const converted = page.waitForEvent("download");
+    await page.click("#convert-download");
+    const changed = path.join(dir, "experience-convert.pdf");
+    await (await converted).saveAs(changed);
+    execFileSync(python, ["-c", "import sys,pymupdf; d=pymupdf.open(sys.argv[1]); assert '会议时间：转换携带修改' in d[0].get_text()", changed]);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    const longPdf = path.join(dir, "long-navigation.pdf");
+    execFileSync(python, ["-c", "import sys,pymupdf; d=pymupdf.open(); [d.new_page().insert_text((50,50),'Page '+str(i+1)) for i in range(30)]; d.save(sys.argv[1]); d.close()", longPdf]);
+    await page.locator("#pdf-file").setInputFiles(longPdf);
+    await page.waitForFunction(() => document.querySelectorAll('.page-thumb').length === 30);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    await page.fill("#page-jump", "25");
+    await page.press("#page-jump", "Enter");
+    await page.waitForFunction(() => document.querySelector('#pages [aria-current]').dataset.page === "24");
+    assert(await page.locator('#pages [aria-current]').evaluate(node => {
+      const box = node.getBoundingClientRect(), rail = node.closest('.pages').getBoundingClientRect();
+      return box.top >= rail.top && box.bottom <= rail.bottom;
+    }));
+    const thumb = await page.$('.page-thumb[data-page="0"]');
+    await page.click('[data-mode="pages"]');
+    await page.click('[data-page-action="rotate"]');
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert(await thumb.evaluate(node => node.isConnected), "Page edits retain existing thumbnail nodes");
+    for (const viewport of [{width:375,height:812}, {width:844,height:390}, {width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    for (const selector of ["#export", "#convert", "#prev-page", "#next-page", "#close"]) {
+      assert((await page.locator(selector).boundingBox()).height >= 44, selector + " touch height");
+    }
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.click("#close");
+  } finally { await page.close(); }
+}
+
 async function uploadAndProxyErrors(browser, url) {
   const page = await browser.newPage();
   page.on("dialog", dialog => dialog.accept());
@@ -328,6 +435,7 @@ async function run() {
     assert.equal(await page.locator("#page-image").evaluate(img => getComputedStyle(img).filter), "none");
     await click("#close");
     await uploadAndProxyErrors(browser, url);
+    await experienceFlow(browser, url, dir);
     await previewRecovery(browser, url);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
