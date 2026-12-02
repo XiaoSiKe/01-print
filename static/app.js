@@ -5,6 +5,8 @@ let toastTimer;
 let upgradeUrl;
 let online = !["127.0.0.1", "localhost", ""].includes(location.hostname);
 let maxUploadMB = online ? 20 : 100;
+const previewCache = new Map();
+let previewScope;
 
 function toast(message, error = false) {
   clearTimeout(toastTimer);
@@ -70,34 +72,70 @@ function controls() {
   $("undo").disabled = state.busy || !state.info?.can_undo;
   $("redo").disabled = state.busy || !state.info?.can_redo;
   $("export").disabled = state.busy || !state.doc;
+  $("prev-page").disabled = state.busy || !state.pageData || state.page === 0;
+  $("next-page").disabled = state.busy || !state.pageData || state.page + 1 >= (state.info?.page_count ?? 0);
+  $("page-jump").disabled = state.busy || !state.pageData;
   document.querySelector('[data-page-action="delete"]').disabled = state.busy || (state.info?.page_count ?? 0) < 2;
   document.querySelector('[data-page-action="earlier"]').disabled = state.busy || state.page === 0;
   document.querySelector('[data-page-action="later"]').disabled = state.busy || state.page + 1 >= (state.info?.page_count ?? 0);
   $("choose").setAttribute("aria-busy", String(state.busy));
   $("apply").textContent = state.busy ? "处理中…" : state.mode === "add" ? "添加到页面" : "应用修改";
+  updateDocumentState();
 }
 
-async function busy(work) {
+async function busy(work, message = "正在处理，请稍候…") {
   if (state.busy) return;
   state.busy = true;
   controls();
+  const feedback = setTimeout(() => {
+    $("work-message").textContent = message;
+    $("work-feedback").hidden = false;
+  }, 350);
+  let errorTarget;
   try { await work(); }
   catch (error) {
     if (!$("text-form").hidden) {
       $("form-error").textContent = error.message;
       $("form-error").hidden = false;
+      errorTarget = $("form-error");
     }
     toast(error.message, true);
-  } finally { state.busy = false; controls(); }
+  } finally {
+    clearTimeout(feedback);
+    $("work-feedback").hidden = true;
+    state.busy = false;
+    controls();
+    errorTarget?.focus();
+  }
 }
 
 function formValue() {
   return JSON.stringify([$("text-content").value, $("font-size").value, $("text-color").value, $("font").value]);
 }
 
+function textDirty() {
+  return !!(state.baseline && !$("text-form").hidden && formValue() !== state.baseline);
+}
+
+function updateDocumentState() {
+  const text = textDirty();
+  const note = review.dirty();
+  const unsaved = state.info && state.info.snapshot !== state.exported;
+  const status = text || note ? "待应用" : unsaved ? "未导出" : state.info?.snapshot ? "已导出" : "原始文档";
+  if ($("document-state").textContent !== status) $("document-state").textContent = status;
+  $("document-state").dataset.pending = String(text || note || !!unsaved);
+  $("export").textContent = text ? "应用并导出 PDF" : note ? "保存并导出 PDF" : "导出 PDF";
+  $("convert").textContent = text || note ? "应用并转换" : "转换与导出";
+}
+
+async function applyDraft() {
+  if (textDirty()) await applyTextChange();
+  else if (review.dirty()) await review.save();
+}
+
 function leaveForm() {
   if (review.dirty()) return confirm("批注尚未保存，放弃这次输入并继续？");
-  if (state.baseline && !$("text-form").hidden && formValue() !== state.baseline) {
+  if (textDirty()) {
     return confirm("这段文字的修改还没有应用。放弃输入并继续？");
   }
   return true;
@@ -133,7 +171,7 @@ async function openDocument(file, demo = false, intent = "text") {
       await api("/api/close", { revision: previous.revision }, { doc: previousId }).catch(() => {});
     }
     opened = true;
-  });
+  }, "正在打开 PDF 并加载第一页…");
   if (opened && intent === "word") openConvert("all");
 }
 
@@ -152,7 +190,8 @@ async function showDocument(info, page = 0, exported = info.snapshot, mode = "te
   $("welcome").hidden = true;
   $("workspace").hidden = false;
   $("export").hidden = $("convert").hidden = false;
-  $("file-info").textContent = `${info.name} · ${info.page_count} 页`;
+  $("file-name").textContent = `${info.name} · ${info.page_count} 页`;
+  $("file-name").title = info.name;
   $("edit-status").textContent = "已打开文档";
   buildPages();
   updateModes();
@@ -167,7 +206,18 @@ function rememberDocument() {
   } catch { /* The editor also works with browser storage disabled. */ }
 }
 
-function buildPages() {
+function buildPages(changedPages = null) {
+  const pages = $("pages");
+  if (pages.dataset.doc === state.doc && pages.children.length === state.info.page_count) {
+    for (const button of pages.children) {
+      const page = Number(button.dataset.page);
+      if (changedPages && !changedPages.includes(page)) continue;
+      const src = endpoint("/api/preview", { page, thumb: 1, v: state.info.revision });
+      const image = button.querySelector("img");
+      if (image.getAttribute("src") !== src) image.src = src;
+    }
+    return;
+  }
   const list = document.createDocumentFragment();
   for (let page = 0; page < state.info.page_count; page++) {
     const button = document.createElement("button");
@@ -183,21 +233,40 @@ function buildPages() {
     label.textContent = page + 1;
     button.append(img, label);
     button.addEventListener("click", () => {
-      if (state.busy || (page === state.page && state.pageData) || !leaveForm()) return;
-      busy(() => loadPage(page));
+      navigatePage(page);
     });
     list.append(button);
   }
-  $("pages").replaceChildren(list);
+  pages.replaceChildren(list);
+  pages.dataset.doc = state.doc;
 }
 
 async function readPage(doc, page) {
   const info = await api("/api/page", undefined, { doc, page });
+  const scope = `${doc}:${info.revision}`;
+  if (previewScope !== scope) { previewCache.clear(); previewScope = scope; }
+  if (previewCache.has(page)) return { info, image: previewCache.get(page) };
   const image = new Image();
   image.src = endpoint("/api/preview", { doc, page, v: info.revision });
   try { await image.decode(); }
   catch { throw new Error(`第 ${page + 1} 页的预览未加载，请重试。`); }
+  previewCache.set(page, image);
+  if (previewCache.size > 3) previewCache.delete(previewCache.keys().next().value);
   return { info, image };
+}
+
+async function navigatePage(page) {
+  if (state.busy || !state.info) return;
+  if (!Number.isInteger(page) || page < 0 || page >= state.info.page_count) {
+    $("page-jump").value = state.page + 1;
+    return toast(`请输入 1 至 ${state.info.page_count} 之间的页码。`, true);
+  }
+  if ((page === state.page && state.pageData) || !leaveForm()) {
+    $("page-jump").value = state.page + 1;
+    return;
+  }
+  await busy(() => loadPage(page), `正在加载第 ${page + 1} 页…`);
+  $("page-jump").value = state.page + 1;
 }
 
 async function loadPage(page) {
@@ -233,11 +302,22 @@ function displayPage(page, { info, image }) {
   image.alt = "当前 PDF 页面预览";
   image.draggable = false;
   $("page-image").replaceWith(image);
-  $("file-info").textContent = `${info.name} · ${info.page_count} 页`;
+  $("file-name").textContent = `${info.name} · ${info.page_count} 页`;
   rememberDocument();
-  $("page-position").textContent = `第 ${page + 1} 页 / 共 ${info.page_count} 页`;
+  $("page-jump").value = page + 1;
+  $("page-jump").max = info.page_count;
+  $("page-total").textContent = `/ ${info.page_count} 页`;
   $("pages").querySelector("[aria-current]")?.removeAttribute("aria-current");
-  $("pages").querySelector(`[data-page="${page}"]`)?.setAttribute("aria-current", "page");
+  const current = $("pages").querySelector(`[data-page="${page}"]`);
+  current?.setAttribute("aria-current", "page");
+  if (current) {
+    const rail = current.closest(".pages");
+    const box = current.getBoundingClientRect();
+    const bounds = rail.getBoundingClientRect();
+    if (box.top < bounds.top || box.bottom > bounds.bottom) {
+      rail.scrollTop += box.top - bounds.top - (rail.clientHeight - box.height) / 2;
+    }
+  }
   fitPage();
   renderObjects();
   renderInspector();
@@ -351,22 +431,23 @@ function updateModes() {
   document.querySelectorAll("[data-mode]").forEach((el) => el.setAttribute("aria-pressed", String(el.dataset.mode === state.mode)));
 }
 
-async function applyText(deleting = false) {
+async function applyTextChange(deleting = false) {
   if (!state.selected && !state.add) return;
   const payload = { page: state.page, revision: state.info.revision, text: deleting ? "" : $("text-content").value,
     size: Number($("font-size").value), color: $("text-color").value, font: $("font").value };
   const route = state.mode === "add" ? "/api/add-text" : "/api/text";
   if (state.mode === "add") Object.assign(payload, state.add);
   else payload.id = state.selected.id;
-  await busy(async () => {
-    const result = await api(route, payload);
-    state.info = { ...state.info, ...result };
-    const thumb = document.querySelector(`.page-thumb[data-page="${state.page}"] img`);
-    thumb.src = endpoint("/api/preview", { page: state.page, thumb: 1, v: result.revision });
-    await loadPage(state.page);
-    $("edit-status").textContent = `修改已应用 · 尚未导出（版本 ${result.revision}）`;
-    toast(deleting ? "已删除，可以撤销。" : state.mode === "add" ? "已添加文字。" : "已替换原文字，请核对页面效果。");
-  });
+  const result = await api(route, payload);
+  state.info = { ...state.info, ...result };
+  buildPages([state.page]);
+  await loadPage(state.page);
+  $("edit-status").textContent = `修改已应用 · 尚未导出（版本 ${result.revision}）`;
+  toast(deleting ? "已删除，可以撤销。" : state.mode === "add" ? "已添加文字。" : "已替换原文字，请核对页面效果。");
+}
+
+function applyText(deleting = false) {
+  return busy(() => applyTextChange(deleting), "正在应用文字修改…");
 }
 
 function chooseFile(intent = "text") {
@@ -394,9 +475,9 @@ document.querySelectorAll("[data-page-action]").forEach((button) => {
   }));
 });
 
-async function showPageChange(result, message) {
+async function showPageChange(result, message, changedPages = null) {
   state.info = { ...state.info, ...result };
-  buildPages();
+  buildPages(changedPages);
   await loadPage(result.page);
   $("edit-status").textContent = message;
 }
@@ -412,7 +493,20 @@ $("merge-file").addEventListener("change", (event) => {
   });
 });
 $("preview-retry").addEventListener("click", () => busy(() => loadPage(state.page)));
-$("zoom").addEventListener("change", fitPage);
+$("prev-page").addEventListener("click", () => navigatePage(state.page - 1));
+$("next-page").addEventListener("click", () => navigatePage(state.page + 1));
+$("page-navigation").addEventListener("submit", event => {
+  event.preventDefault();
+  navigatePage(Number($("page-jump").value) - 1);
+});
+try {
+  const zoom = localStorage.getItem("studio-zoom");
+  if ([...$("zoom").options].some(option => option.value === zoom)) $("zoom").value = zoom;
+} catch { /* Zoom works without browser storage. */ }
+$("zoom").addEventListener("change", () => {
+  try { localStorage.setItem("studio-zoom", $("zoom").value); } catch {}
+  fitPage();
+});
 new ResizeObserver(fitPage).observe($("document-area"));
 document.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", () => {
   if (state.busy || !leaveForm()) return;
@@ -432,6 +526,7 @@ $("object-layer").addEventListener("click", (event) => {
   renderObjects(); renderInspector(); $("text-content").focus();
 });
 $("text-form").addEventListener("submit", (event) => { event.preventDefault(); applyText(); });
+$("text-form").addEventListener("input", updateDocumentState);
 $("delete-text").addEventListener("click", () => applyText(true));
 $("replace-image").addEventListener("click", () => $("image-file").click());
 $("image-file").addEventListener("change", (event) => {
@@ -460,16 +555,15 @@ $("undo").addEventListener("click", () => history(false));
 $("redo").addEventListener("click", () => history(true));
 $("export").addEventListener("click", () => {
   if (state.busy || !state.doc) return;
-  if (review.dirty()) return toast("请先保存批注，再导出文档。", true);
-  if (state.baseline && formValue() !== state.baseline) return toast("请先应用右侧的修改，再导出 PDF。", true);
   busy(async () => {
+    await applyDraft();
     const response = await fetch(endpoint("/api/export", { revision: state.info.revision }));
     await saveDownload(response);
     state.exported = state.info.snapshot;
     rememberDocument();
     $("edit-status").textContent = "已生成下载文件，请确认浏览器下载完成";
     toast("已导出 PDF，原文件保留。");
-  });
+  }, "正在生成 PDF 下载文件…");
 });
 async function saveDownload(response) {
   if (!response.ok) throw await responseError(response);
@@ -502,10 +596,13 @@ function updateConvertForm() {
   $("format-note").textContent = formatDetails[kind][1];
   $("convert-message").hidden = true;
 }
-function openConvert(scope) {
+async function openConvert(scope) {
   if (!state.doc || state.busy) return;
-  if (review.dirty()) return toast("请先保存批注，再导出文档。", true);
-  if (state.baseline && formValue() !== state.baseline) return toast("请先应用文字修改，再转换文档。", true);
+  if (textDirty() || review.dirty()) {
+    let applied = false;
+    await busy(async () => { await applyDraft(); applied = true; }, "正在应用修改…");
+    if (!applied) return;
+  }
   $("convert-form").reset();
   $("convert-scope").value = scope;
   updateConvertForm();
@@ -547,6 +644,7 @@ $("close").addEventListener("click", () => {
   if (!leaveDocument()) return;
   busy(async () => {
     await api("/api/close", { revision: state.info.revision });
+    previewCache.clear();
     Object.assign(state, { doc: null, info: null, pageData: null, selected: null, baseline: null });
     $("workspace").hidden = true; $("welcome").hidden = false; $("export").hidden = true;
     document.body.classList.remove("editing", "preview-unavailable");
@@ -645,6 +743,6 @@ async function startStudio() {
 review.init();
 startStudio();
 window.addEventListener("beforeunload", (event) => {
-  const pending = state.baseline && !$("text-form").hidden && formValue() !== state.baseline;
+  const pending = textDirty();
   if (state.info && (state.info.snapshot !== state.exported || pending || review.dirty())) { event.preventDefault(); event.returnValue = ""; }
 });

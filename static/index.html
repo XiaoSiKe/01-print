@@ -20,7 +20,7 @@
       <span class="brand-light"><img class="brand-full" src="brand/huoye-lockup-black.svg" width="526" height="108" alt=""><img class="brand-compact" src="brand/huoye-name-black.svg" width="184" height="65" alt=""></span>
       <span class="brand-dark"><img class="brand-full" src="brand/huoye-lockup-white.svg" width="526" height="108" alt=""><img class="brand-compact" src="brand/huoye-name-white.svg" width="184" height="65" alt=""></span>
     </div>
-    <div class="file-info" id="file-info" hidden></div>
+    <div class="file-info" id="file-info" hidden><span id="file-name"></span><span id="document-state" role="status"></span></div>
     <div class="header-actions">
       <a id="upgrade-link" class="upgrade-link" target="_blank" rel="noopener" hidden>打开新版 ↗</a>
       <span class="local-label" id="service-label">PDF 工作室</span>
@@ -117,11 +117,17 @@
           <button data-mode="pages" aria-pressed="false">整理页面</button>
         </div>
         <div class="history-actions"><button class="button compact quiet" id="undo" title="撤销（Ctrl / Command + Z）" disabled>撤销</button><button class="button compact quiet" id="redo" title="重做（Ctrl / Command + Shift + Z）" disabled>重做</button></div>
-        <div class="view-actions"><label for="zoom">缩放</label><select id="zoom"><option value="page">适应整页</option><option value="fit">适应宽度</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select><button class="button compact quiet" id="close">关闭文档</button></div>
+        <div class="view-actions"><label for="zoom">缩放</label><select id="zoom"><option value="page">适应整页</option><option value="fit" selected>适应宽度</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select><button class="button compact quiet" id="close">关闭文档</button></div>
       </div>
       <nav class="pages" aria-label="文档页面"><h2>页面</h2><div id="pages"></div></nav>
       <div class="document-area" id="document-area">
-        <div id="page-status" class="page-status"><span id="page-position"></span><span id="mode-tip">点选页面中的文字</span></div>
+        <div id="page-status" class="page-status">
+          <form id="page-navigation" class="page-navigation" aria-label="翻页与跳转">
+            <button id="prev-page" type="button" aria-label="上一页">上一页</button>
+            <label for="page-jump">第</label><input id="page-jump" type="number" min="1" value="1" inputmode="numeric" aria-label="跳转到页码" required><span id="page-total"></span>
+            <button id="next-page" type="button" aria-label="下一页">下一页</button>
+          </form><span id="mode-tip">点选页面中的文字</span>
+        </div>
         <div id="preview-error" hidden><p>页面预览暂未加载。</p><button id="preview-retry" class="button">重新加载预览</button></div>
         <div id="page-wrap" class="page-wrap"><img id="page-image" alt="当前 PDF 页面预览" draggable="false"><div id="object-layer" class="object-layer" aria-label="可编辑对象"></div></div>
       </div>
@@ -135,7 +141,7 @@
           <div class="field-grid"><div><label for="font-size">字号</label><input id="font-size" type="number" min="4" max="144" step="any" value="14"></div><div><label for="text-color">文字颜色</label><input id="text-color" type="color" value="#111111"></div></div>
           <div id="font-field"><label for="font">替换字体</label><select id="font"><option value="auto">自动匹配兼容字体</option><option value="china-s">中文宋体</option><option value="china-ss">中文黑体</option><option value="helv">Helvetica</option><option value="hebo">Helvetica Bold</option><option value="tiro">Times</option></select></div>
           <p class="field-note" id="font-note">修改时会替换原文字。兼容字体可能改变字形和间距；过长的文字请缩小字号。</p>
-          <p class="inline-error" id="form-error" role="alert" hidden></p>
+          <p class="inline-error" id="form-error" role="alert" tabindex="-1" hidden></p>
           <button class="button primary full" type="submit" id="apply">应用修改</button>
           <button class="button quiet full danger" type="button" id="delete-text">删除这段文字</button>
         </form>
@@ -178,6 +184,7 @@
     </section>
   </main>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div class="work-feedback" id="work-feedback" role="status" hidden><progress aria-label="处理中"></progress><span id="work-message"></span></div>
   <input type="file" id="pdf-file" accept="application/pdf,.pdf" hidden>
   <input type="file" id="merge-file" accept="application/pdf,.pdf" hidden>
   <input type="file" id="image-file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
