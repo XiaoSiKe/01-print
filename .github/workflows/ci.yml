@@ -1,7 +1,7 @@
-name: Huoye checks
+name: 01-print checks and deploy
 on:
   push:
-    branches: [main, local-web]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -27,3 +27,38 @@ jobs:
       - run: npm test
         env:
           PYTHON: python
+      - run: npm test
+        env:
+          PYTHON: python
+          PUBLIC_ORIGIN: https://print.01aiedu.com
+      - run: bash -n deploy/release.sh
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: 01-print-production
+      cancel-in-progress: false
+    environment: production
+    steps:
+      - name: Deploy checked commit
+        env:
+          DEPLOY_KEY: ${{ secrets.PRINT_DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.PRINT_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.PRINT_DEPLOY_HOST }}
+          REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/01-print
+          chmod 600 ~/.ssh/01-print
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          trap 'rm -f ~/.ssh/01-print' EXIT
+          ssh -i ~/.ssh/01-print -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 "root@$DEPLOY_HOST" "deploy $REVISION"
+      - name: Verify public release
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          curl --fail --silent --show-error --retry 3 https://print.01aiedu.com/api/health \
+            | python -c 'import json, os, sys; h=json.load(sys.stdin); assert h["ok"] and h["mode"] == "online" and h["revision"] == os.environ["REVISION"]'

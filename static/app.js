@@ -30,9 +30,35 @@ async function api(path, body, params = {}, raw = false) {
   } catch {
     throw new Error(online ? "工作室连接中断，请检查网络后重试。" : "本机服务未连接，请重新双击「启动工具.command」。");
   }
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "处理失败，请重试。");
-  return data;
+  if (!response.ok) throw await responseError(response);
+  return response.json();
+}
+
+async function responseError(response) {
+  try {
+    const data = await response.json();
+    if (data.error) return new Error(data.error);
+  } catch { /* The reverse proxy returns HTML for upload limits and outages. */ }
+  const messages = {
+    413: `请选择 ${maxUploadMB} MB 以内的文件。`,
+    429: "请求过于频繁，请稍后再试。",
+    502: "服务暂时不可用，请稍后重试。",
+    503: "工作室暂时繁忙，请稍后重试。",
+    504: "处理超时，请稍后重试或改用本机版。",
+  };
+  return new Error(messages[response.status] || "处理失败，请重试。");
+}
+
+function validPdfUpload(file) {
+  if (file.size > maxUploadMB * 1024 ** 2) {
+    toast(`请选择 ${maxUploadMB} MB 以内的 PDF。`, true);
+    return false;
+  }
+  if (!file.name.toLowerCase().endsWith(".pdf")) {
+    toast("请选择 PDF 文件。", true);
+    return false;
+  }
+  return true;
 }
 
 function controls() {
@@ -87,8 +113,7 @@ function leaveDocument() {
 
 async function openDocument(file, demo = false, intent = "text") {
   if (state.busy || !leaveDocument()) return;
-  if (file && file.size > maxUploadMB * 1024 ** 2) return toast(`请选择 ${maxUploadMB} MB 以内的 PDF。`, true);
-  if (file && !file.name.toLowerCase().endsWith(".pdf")) return toast("请选择 PDF 文件。", true);
+  if (file && !validPdfUpload(file)) return;
   let opened = false;
   await busy(async () => {
     const previous = state.info;
@@ -380,7 +405,7 @@ $("merge-file").addEventListener("change", (event) => {
   const [file] = event.target.files;
   event.target.value = "";
   if (!file || state.busy) return;
-  if (file.size > 100 * 1024 ** 2) return toast("请选择 100 MB 以内的 PDF。", true);
+  if (!validPdfUpload(file)) return;
   busy(async () => {
     const result = await api("/api/merge", file, { page: state.page, revision: state.info.revision }, true);
     await showPageChange(result, `已插入 ${result.added} 页，可撤销`);
@@ -447,7 +472,7 @@ $("export").addEventListener("click", () => {
   });
 });
 async function saveDownload(response) {
-  if (!response.ok) throw new Error((await response.json()).error || "导出失败，请重试。");
+  if (!response.ok) throw await responseError(response);
   const disposition = response.headers.get("Content-Disposition") || "";
   const name = disposition.match(/filename\*=UTF-8''(.+)$/i);
   if (!name) throw new Error("未收到下载文件，请重新导出。");

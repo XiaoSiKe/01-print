@@ -6,10 +6,10 @@
         "hooks": [
           {
             "type": "command",
-            "shell": "powershell",
+            "shell": "bash",
             "if": "Bash(git commit*)",
-            "command": "$out = & './scripts/lint.ps1' 2>&1; $code = $LASTEXITCODE; if ($code -ne 0) { [Console]::Error.WriteLine(($out | Out-String)); [Console]::Error.WriteLine('Commit BLOCKED: scripts/lint.ps1 failed. CI runs these same two gates (ruff check . + ruff format --check .) and will fail. Fix with: python -m ruff format .   then re-run scripts/lint.ps1 and retry the commit.'); exit 2 }",
-            "statusMessage": "Checking ruff lint + format...",
+            "command": ".venv/bin/python -m unittest discover -s tests -v && node --check static/app.js && node --check static/review.js && node --check static/theme.js",
+            "statusMessage": "Checking PDF studio tests and JavaScript...",
             "timeout": 120
           }
         ]

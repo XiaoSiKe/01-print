@@ -1,5 +1,5 @@
 {
-  "name": "zero-one-pdf-studio-tests",
+  "name": "01-print",
   "private": true,
   "scripts": {
     "test": "node tests/browser.cjs"
