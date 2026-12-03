@@ -23,7 +23,7 @@
 
 ## 本机运行
 
-需要 Python 3.10 或以上版本。安装依赖需要联网，安装后日常本机使用可以离线。
+支持 Python 3.10 或以上版本，建议使用 Python 3.12。安装依赖需要联网，安装后日常本机使用可以离线。
 
 ```sh
 git clone https://github.com/XiaoSiKe/01-print.git
@@ -33,19 +33,19 @@ python3 -m venv .venv
 .venv/bin/python app.py
 ```
 
-浏览器打开 `http://127.0.0.1:8840`。macOS 也可以双击 `启动工具.command`；Windows 使用 `.venv\Scripts\python.exe`。迁移时请一并复制 `resources/tessdata` 中的 OCR 模型。
+打开启动器显示的本机地址，默认是 `http://127.0.0.1:8840`。macOS 也可以双击 `启动工具.command`。Windows 使用 `.venv\Scripts\python.exe`。迁移时请复制完整的 `resources/` 目录，其中包括 OCR 模型、字体和各自的许可证。
 
 ## 目录
 
 - `app.py`：本机与在线 HTTP 服务；`editor.py`、`review.py`、`conversions.py`：编辑、审阅和转换。
 - `src/pdfcore/`：保留的上游 PDF 引擎；`static/`：网页和正式品牌素材。
-- `resources/tessdata/`、`samples/`：OCR 模型与示例；`tests/`：回归验证。
+- `resources/tessdata/`、`resources/fonts/`、`samples/`：OCR 模型、离线字体与示例。`tests/`：回归验证。
 - `deploy/`、`.github/workflows/`：服务器配置、发布脚本和自动检查。
 
 ## 验证
 
 ```sh
-.venv/bin/python -m unittest tests.test_editor tests.test_review tests.test_conversions tests.test_server tests.test_public_server -v
+.venv/bin/python -m unittest discover -s tests -v
 npm ci
 npm test
 ```

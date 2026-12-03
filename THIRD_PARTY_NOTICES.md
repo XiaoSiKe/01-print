@@ -7,6 +7,9 @@ Copyright (C) 2026 PDF Editor contributors. 上游版权声明和 AGPL-3.0-or-la
 2026-12-01 本地改动包括黑白中文界面、本机 HTTP 接口、按标签页独立的内存会话、中文文字输入、导出和页面操作的浏览器适配。上游 `textedit.py` 的文字提取路径跳过嵌入图片字节，以减少读页面时的内存开销。
 
 - 运行依赖为 [PyMuPDF](https://github.com/pymupdf/PyMuPDF)，固定版本 1.28.2，使用 AGPL 开源发行包。
+- 字形检查、字体子集、字重实例化和同风格字形合并使用 [fontTools](https://github.com/fonttools/fonttools)，MIT 许可。Python 3.10 使用 4.65.0，Python 3.11 及以上使用 4.69.1。
+- 随项目离线使用的 [Noto CJK](https://github.com/notofonts/noto-cjk) 和 [遍黑体](https://github.com/Losketch/Plangothic-Project) 字体采用 SIL Open Font License 1.1。版本、校验值和许可位于 [resources/fonts](resources/fonts/SOURCES.md)。
+- 宋体扩展字形使用 [字雲明朝 Jigmo](https://kamichikoichi.github.io/jigmo/) 2025-09-12 版的 Jigmo2 和 Jigmo3，CC0 1.0。版本与校验记录同上。
 - 浏览器回归测试使用 [Microsoft Playwright](https://github.com/microsoft/playwright)，Apache-2.0 许可。运行工作室无需安装 Node.js 或 Playwright。
 - 《形态研究》是本地制作的示例文档，首页预览来自该 PDF 的第一页。
 

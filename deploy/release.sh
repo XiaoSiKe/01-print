@@ -9,6 +9,10 @@ if [[ ! "$request" =~ ^deploy\ ([0-9a-f]{40})$ ]]; then
   exit 2
 fi
 revision=${BASH_REMATCH[1]}
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+  echo 'Release requires Python 3.10 or newer.' >&2
+  exit 1
+fi
 base=/opt/01-huoye
 exec 9>"$base/deploy.lock"
 flock -n 9 || { echo 'Another deployment is running.' >&2; exit 1; }

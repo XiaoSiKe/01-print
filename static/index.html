@@ -103,7 +103,6 @@
       </nav>
       <p class="privacy-note" id="privacy-note">文件在当前服务中临时处理，请及时导出。</p>
       <footer class="home-foot">
-        <a class="community-credit" href="https://club.01aiedu.com/" target="_blank" rel="noopener noreferrer" aria-label="零一玩家社区，让一切，从此刻发生！"><span class="brand-light"><img src="brand/horizontal-black.svg" width="156" height="40" alt="零一玩家 / 01PLAYER"></span><span class="brand-dark"><img src="brand/horizontal-white.svg" width="156" height="40" alt="零一玩家 / 01PLAYER"></span><span>让一切，从此刻发生！</span></a>
         <div class="project-credit"><a class="author-credit" href="https://club.01aiedu.com/team" target="_blank" rel="noopener noreferrer"><img src="brand/lingyiyang.jpg" width="28" height="28" alt="零一扬头像"><span>零一扬</span></a><a href="https://github.com/XiaoSiKe/01-print" target="_blank" rel="noopener noreferrer">GitHub 源码</a></div>
       </footer>
     </section>
@@ -139,8 +138,9 @@
           <div class="selection-meta" id="text-meta"></div>
           <label for="text-content">文字内容</label><textarea id="text-content" rows="5" maxlength="5000"></textarea>
           <div class="field-grid"><div><label for="font-size">字号</label><input id="font-size" type="number" min="4" max="144" step="any" value="14"></div><div><label for="text-color">文字颜色</label><input id="text-color" type="color" value="#111111"></div></div>
-          <div id="font-field"><label for="font">替换字体</label><select id="font"><option value="auto">自动匹配兼容字体</option><option value="china-s">中文宋体</option><option value="china-ss">中文黑体</option><option value="helv">Helvetica</option><option value="hebo">Helvetica Bold</option><option value="tiro">Times</option></select></div>
-          <p class="field-note" id="font-note">修改时会替换原文字。兼容字体可能改变字形和间距；过长的文字请缩小字号。</p>
+          <div id="font-field"><label for="font">替换字体</label><select id="font"><option value="auto">只用原字体</option><option value="compatible">贴近原字体（替换时不加粗）</option><option value="custom" id="custom-font-option" hidden>已导入字体</option><option value="china-ss">中文宋体（含生僻字）</option><option value="china-s">中文黑体（含生僻字）</option><option value="helv">Helvetica</option><option value="hebo">Helvetica Bold</option><option value="tiro">Times</option></select></div>
+          <p class="field-note" id="font-note">原字体缺字时，保留原文并提示导入完整原字体。</p>
+          <button class="button quiet compact full" id="import-font" type="button" hidden>导入完整原字体</button>
           <p class="inline-error" id="form-error" role="alert" tabindex="-1" hidden></p>
           <button class="button primary full" type="submit" id="apply">应用修改</button>
           <button class="button quiet full danger" type="button" id="delete-text">删除这段文字</button>
@@ -188,5 +188,6 @@
   <input type="file" id="pdf-file" accept="application/pdf,.pdf" hidden>
   <input type="file" id="merge-file" accept="application/pdf,.pdf" hidden>
   <input type="file" id="image-file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+  <input type="file" id="font-file" accept=".ttf,.otf,.ttc" hidden>
 </body>
 </html>

@@ -9,19 +9,23 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.12']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
           cache: pip
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
       - run: python -m pip install -r requirements.txt
-      - run: python -m unittest tests.test_editor tests.test_review tests.test_conversions tests.test_server tests.test_public_server -v
-      - run: node --check static/app.js && node --check static/review.js && node --check static/theme.js
+      - run: python -m unittest discover -s tests -v
+      - run: node --check static/app.js && node --check static/review.js && node --check static/theme.js && node --check tests/browser.cjs
       - run: npm ci
       - run: npx playwright install --with-deps chrome
       - run: npm test
@@ -31,7 +35,7 @@ jobs:
         env:
           PYTHON: python
           PUBLIC_ORIGIN: https://print.01aiedu.com
-      - run: bash -n deploy/release.sh
+      - run: bash -n deploy/release.sh && bash -n deploy/01-huoye-cert-reload.sh
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test

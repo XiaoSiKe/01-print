@@ -20,11 +20,12 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from review import annotate, number_pages, search
 from conversions import convert, page_range
 from editor import EditError, Editor, demo_pdf
+from pdfcore.fontlibrary import FontLibrary
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 100 * 1024 ** 2
 INSTANCE_FILE = STATIC / "local-instance.json"
-API_VERSION = 5
+API_VERSION = 14
 SOURCE_URL = "https://github.com/XiaoSiKe/01-print"
 REVISION_FILE = Path(__file__).parent / "REVISION"
 PUBLIC_UPLOAD = 20 * 1024 ** 2
@@ -33,12 +34,20 @@ PUBLIC_DOCUMENTS = 4
 SESSION_TTL = 30 * 60
 
 
+def default_font_dir(public_origin):
+    return Path("/var/lib/01-huoye/fonts") if public_origin else Path.home() / ".01-huoye" / "fonts"
+
+
 class LocalServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
-    def __init__(self, address, handler, public_origin=None):
+    def __init__(self, address, handler, public_origin=None, *, font_dir=None):
+        directory = Path(font_dir or default_font_dir(public_origin)).expanduser().resolve()
+        if directory.is_relative_to(STATIC.resolve()):
+            raise ValueError("原字体库必须位于静态文件目录之外。")
         super().__init__(address, handler)
         self.public_origin = public_origin
+        self.font_library = FontLibrary(directory)
         self.documents = {}
         self.owners = {}
         self.last_access = {}
@@ -238,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "在线工作室暂时已满，请稍后重试，或下载源码在本机使用。"}, 503)
             data = demo_pdf() if url.path.endswith("demo") else body
             name = "形态研究.pdf" if url.path.endswith("demo") else query.get("name", "文档.pdf")
-            editor = Editor(data, Path(name).name[:180])
+            editor = Editor(data, Path(name).name[:180], font_library=self.server.font_library)
             if self.server.public_origin:
                 if editor.count > 200:
                     raise EditError("在线版单份文档最多 200 页，请先提取需要的页面。")
@@ -262,6 +271,11 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/image":
             query["revision"] = int(query.get("revision", -1))
             editor.replace_image(query, body)
+        elif url.path == "/api/font":
+            if self.server.public_origin:
+                raise EditError("导入原字体可在本机版使用。")
+            query["revision"] = int(query.get("revision", -1))
+            editor.import_font(query, body)
         else:
             payload = self.read_json(body)
             editor.check_revision(payload)
@@ -311,25 +325,28 @@ def main():
     parser.add_argument("--port", type=int, default=8840)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--public-origin", help="HTTPS origin served by a trusted loopback reverse proxy")
+    parser.add_argument("--font-dir", type=Path, help="Private directory of fonts authorized for this service")
     args = parser.parse_args()
+    if args.font_dir and args.font_dir.expanduser().resolve().is_relative_to(STATIC.resolve()):
+        parser.error("--font-dir 必须位于静态文件目录之外")
     if args.public_origin:
         origin = urlsplit(args.public_origin)
         if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password or
                 origin.path or origin.query or origin.fragment):
             parser.error("--public-origin 须为不带路径的 HTTPS 站点地址")
-    default = args.port == 8840 and not args.public_origin
+    default = args.port == 8840 and not args.public_origin and args.font_dir is None
     candidates = (stored_port(), args.port) if default else (args.port,)
     for port in candidates:
-        if not args.public_origin and compatible_service(port):
+        if not args.public_origin and args.font_dir is None and compatible_service(port):
             url = f"http://127.0.0.1:{port}"
             print(f"零一活页已在运行：{url}", flush=True)
             if not args.no_browser:
                 webbrowser.open(url)
             return
-    ports = (args.port,) if args.public_origin else (8840, 8841, 8842, 0) if default else (args.port, 0)
+    ports = (args.port,) if args.public_origin else (*range(8840, 8849), 0) if default else (args.port, 0)
     for port in ports:
         try:
-            server = LocalServer(("127.0.0.1", port), Handler, args.public_origin)
+            server = LocalServer(("127.0.0.1", port), Handler, args.public_origin, font_dir=args.font_dir)
             break
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE or port == 0:

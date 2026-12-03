@@ -2,12 +2,23 @@ import json
 import subprocess
 import sys
 import unittest
+from io import BytesIO
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pymupdf as fitz
+from app import API_VERSION, compatible_service
+
+
+class ServiceVersionTests(unittest.TestCase):
+    def test_launcher_does_not_reuse_service_without_whole_line_font_matching(self):
+        for version in (13, API_VERSION):
+            with self.subTest(version=version), patch("app.urlopen", return_value=BytesIO(
+                    json.dumps({"app": "zero-one-pdf-studio", "api_version": version}).encode())):
+                self.assertEqual(compatible_service(8840), version == API_VERSION)
 
 
 class ServerTests(unittest.TestCase):

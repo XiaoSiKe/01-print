@@ -9,7 +9,8 @@ import pymupdf as fitz
 
 # Run the upstream src-layout engine directly from the local checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-from pdfcore import boxregistry, pages, textedit
+from pdfcore import boxregistry, fontassets, fontmatch, pages, textedit
+from pdfcore.fontlibrary import MAX_FONT_BYTES
 
 
 class EditError(ValueError):
@@ -64,6 +65,8 @@ def number(value, low, high, label):
 def objects_for_page(page, spans=None):
     if spans is None:
         spans = textedit.extract_spans(page.parent, page.number)
+    embedded_names = {textedit.strip_subset_prefix(entry[3]) for entry in page.get_fonts()
+                      if entry[1] != "n/a"}
     items = []
     for index, span in enumerate(spans):
         if not span.text.strip():
@@ -73,6 +76,7 @@ def objects_for_page(page, spans=None):
             "bbox": list(span.bbox), "display_bbox": list(fitz.Rect(span.bbox) * page.rotation_matrix),
             "origin": list(span.origin), "size": span.size, "font": span.font,
             "base14": span.base14, "color": color_hex(span.color), "editable": span.rotation == 0,
+            "font_embedded": span.font in embedded_names,
         })
     for index, info in enumerate(page.get_image_info(xrefs=True)):
         bbox = fitz.Rect(info["bbox"])
@@ -88,38 +92,8 @@ def objects_for_page(page, spans=None):
     return items
 
 
-def default_font(item, text):
-    if any(ord(c) > 255 for c in text):
-        return "china-s"
-    return item.get("base14") or textedit.map_font_to_base14(item.get("font", "")) or "helv"
-
-
-
-def validate_font_text(name, text):
-    """Check the font and the character map used by PDF insert_text/insert_textbox."""
-    font = fitz.Font(name)
-    chars = set(text) - {" ", "\n", "\r", "\t"}
-    cjk = name in {"china-s", "china-ss"}
-    limit = 0xffff if cjk else 0xff
-    if any(ord(c) > limit or not font.has_glyph(ord(c)) for c in chars):
-        raise EditError("所选字体无法完整写入这些字符，请更换字体或修改文字。")
-    # The built-in Chinese fonts use a predefined PDF CMap. A font can have
-    # a glyph even when the CMap omits it or maps it back to another character.
-    non_ascii = "".join(sorted(c for c in chars if ord(c) > 127))
-    if cjk and non_ascii:
-        rows = [non_ascii[i:i + 64] for i in range(0, len(non_ascii), 64)]
-        with fitz.open() as probe:
-            page = probe.new_page(width=680, height=20 * len(rows) + 10)
-            for i, row in enumerate(rows):
-                page.insert_text((10, 16 + i * 20), row, fontname=name, fontsize=10)
-            written = page.get_text("text", flags=fitz.TEXT_INHIBIT_SPACES).replace("\n", "")
-        if written != non_ascii:
-            raise EditError("所选字体无法原样保存部分字符，请更换字体或修改文字。")
-    return font
-
-
 class Editor:
-    def __init__(self, data, name="文档.pdf"):
+    def __init__(self, data, name="文档.pdf", *, font_library=None):
         with open_pdf(data) as doc:
             self.count = doc.page_count
         self.name = name
@@ -130,6 +104,9 @@ class Editor:
         self.history_limit = 180 * 1024 ** 2
         self.result_limit = None
         self.page_limit = None
+        self.imported_font = None
+        self.imported_font_names = []
+        self.font_library = font_library
 
     @property
     def data(self):
@@ -137,7 +114,8 @@ class Editor:
 
     def info(self):
         return {"name": self.name, "page_count": self.count, "snapshot": self.history[self.position][2], "revision": self.revision,
-                "can_undo": self.position > 0, "can_redo": self.position < len(self.history) - 1}
+                "can_undo": self.position > 0, "can_redo": self.position < len(self.history) - 1,
+                "imported_font_names": self.imported_font_names}
 
     def check_revision(self, payload):
         if payload.get("revision") != self.revision:
@@ -204,6 +182,21 @@ class Editor:
                 return item
         raise EditError("这个对象已经变化，请重新点选。")
 
+    def import_font(self, payload, data):
+        self.check_revision(payload)
+        if len(data) > MAX_FONT_BYTES:
+            raise EditError("字体文件不能超过 32 MB。")
+        if not data.startswith((b"\x00\x01\x00\x00", b"OTTO", b"ttcf", b"true")):
+            raise EditError("请选择 TTF、OTF 或 TTC 字体文件。")
+        try:
+            names = fontassets.imported_names(data)
+        except fontassets.FONT_ERRORS as exc:
+            raise EditError("无法读取这份字体，请选择有效的字体文件。") from exc
+        if not names:
+            raise EditError("这份字体没有可嵌入的字形，请选择允许嵌入的完整字体。")
+        self.imported_font = data
+        self.imported_font_names = list(dict.fromkeys(names))
+
     def edit_text(self, payload):
         self.check_revision(payload)
         text = payload.get("text", "")
@@ -222,15 +215,19 @@ class Editor:
             color = payload.get("color", item["color"])
             color_tuple(color)
             font = payload.get("font", "auto")
-            if font == "auto":
-                font = default_font(item, text)
-            if font not in {"china-s", "china-ss", "helv", "hebo", "heit", "hebi", "tiro", "tibo", "tiit", "tibi", "cour", "cobo", "coit", "cobi"}:
+            if not isinstance(font, str) or font not in {"auto", "compatible", "custom", "china-s", "china-ss", "helv", "hebo", "heit", "hebi", "tiro", "tibo", "tiit", "tibi", "cour", "cobo", "coit", "cobi"}:
                 raise EditError("字体无效。")
+            span = spans[int(item["id"][2:])]
+            if font == "auto" and text == span.text and size == span.size and color.lower() == item["color"]:
+                return {"font_used": span.font, "exact_font": True, "font_fallback": False,
+                        "notice": "内容未变化，已保留原文字。"}
+            try:
+                matched = fontmatch.resolve(doc, page.number, span, text, size, int(color[1:], 16),
+                                            font, self.imported_font, font_library=self.font_library)
+            except (ValueError, RuntimeError) as exc:
+                raise EditError(str(exc)) from exc
             origin = fitz.Point(item["origin"])
-            measure = validate_font_text(font, text)
-            width = fitz.get_text_length(text, fontname=font, fontsize=size)
-            target = fitz.Rect(origin.x, origin.y - measure.ascender * size,
-                               origin.x + max(width, .1), origin.y - measure.descender * size)
+            target = fitz.Rect(matched.bounds) + (origin.x, origin.y, origin.x, origin.y)
             bounds = page.rect * page.derotation_matrix
             if text and not bounds.contains(target):
                 raise EditError("文字会超出页面，请缩小字号或减少字数。")
@@ -252,12 +249,17 @@ class Editor:
                 if other["kind"] == "text" and other["id"] != item["id"]:
                     if fitz.Rect(other["bbox"]).intersects(redaction):
                         raise EditError("这段文字与其他文字重叠，首版无法安全单独修改。")
-            span = spans[int(item["id"][2:])]
-            style = textedit.TextStyle(code=font, size=size, color=int(color[1:], 16),
-                                       underline=span.underline, strike=span.strike)
-            textedit.replace_span_text(doc, page.number, span, text, style=style)
+            textedit.replace_span_runs(doc, page.number, span, matched.runs, exact_font=matched.exact,
+                                       verify=True)
             self.commit(doc)
-        return {"font_used": font, "notice": "已修改。新增文字使用兼容字体，请核对字形和间距。"}
+        if not matched.runs:
+            notice = "已删除原文字，可以撤销。"
+        elif matched.fallback:
+            notice = f"原字体无法写全，已为整段统一使用 {matched.label}。"
+        else:
+            notice = "已修改，保留原字体。" if font in {"auto", "compatible"} else "已修改，使用所选字体。"
+        return {"font_used": matched.label, "exact_font": matched.exact and font in {"auto", "compatible"},
+                "font_fallback": matched.fallback, "notice": notice}
 
     def add_text(self, payload):
         self.check_revision(payload)
@@ -269,9 +271,8 @@ class Editor:
             x = number(payload.get("x"), 0, page.rect.width, "横坐标")
             y = number(payload.get("y"), 0, page.rect.height, "纵坐标")
             size = number(payload.get("size", 14), 4, 144, "字号")
-            color = color_tuple(payload.get("color", "#111111"))
-            font = "china-s" if any(ord(c) > 255 for c in text) else "helv"
-            validate_font_text(font, text)
+            hex_color = payload.get("color", "#111111")
+            color = color_tuple(hex_color)
             # New text is placed in displayed page coordinates, even on rotated pages.
             rotate = page.rotation
             shape = page.new_shape()
@@ -279,11 +280,22 @@ class Editor:
             if rect.width < size or rect.height < size * 1.5:
                 raise EditError("当前位置太靠近页面边缘，请点选更靠内的位置。")
             unrotated = rect * page.derotation_matrix
-            spare = shape.insert_textbox(unrotated, text, fontsize=size, fontname=font,
-                                         color=color, rotate=rotate)
+            text = text.replace("\r\n", "\n").replace("\r", "\n").expandtabs(4)
+            try:
+                style = fontmatch.new_text_style(text, size, int(hex_color[1:], 16))
+                kwargs = textedit.font_kwargs(style, page, text)
+                spare = shape.insert_textbox(unrotated, text, fontsize=size,
+                                             color=color, rotate=rotate, **kwargs)
+            except (ValueError, RuntimeError) as exc:
+                raise EditError(str(exc)) from exc
             if spare < 0:
                 raise EditError("剩余空间放不下这些文字，请缩小字号或换个位置。")
+            previous = textedit.painted_text_snapshot(page)
             shape.commit()
+            try:
+                textedit.verify_painted_text(page, text, previous)
+            except ValueError as exc:
+                raise EditError(str(exc)) from exc
             self.commit(doc)
 
     def replace_image(self, payload, data):

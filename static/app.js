@@ -377,6 +377,12 @@ function renderObjects() {
   }
 }
 
+function renderImportedFont() {
+  const names = state.info?.imported_font_names ?? [];
+  $("custom-font-option").hidden = !names.length;
+  $("custom-font-option").textContent = names.length ? names[0].slice(0, 70) + "（已导入）" : "已导入字体";
+}
+
 function renderInspector() {
   const textMode = state.mode === "text" && state.selected?.kind === "text";
   const addMode = state.mode === "add" && state.add;
@@ -396,13 +402,15 @@ function renderInspector() {
   state.baseline = null;
   if (textMode || addMode) {
     $("text-content").value = textMode ? state.selected.text : "";
-    $("font-size").value = textMode ? Math.round(state.selected.size * 10) / 10 : 14;
+    $("font-size").value = textMode ? state.selected.size : 14;
     $("text-color").value = textMode ? state.selected.color : "#111111";
     $("font").value = "auto";
     $("font-field").hidden = !textMode;
+    $("import-font").hidden = !textMode || online;
+    renderImportedFont();
     $("delete-text").hidden = !textMode;
-    $("text-meta").textContent = textMode ? `原字体：${state.selected.font}` : `位置：${Math.round(state.add.x)}, ${Math.round(state.add.y)} pt`;
-    $("font-note").textContent = textMode ? "修改时会替换原文字。兼容字体可能改变字形和间距；过长的文字请缩小字号。" : "在选定位置新增文字，可换行。此操作不会移除扫描图片里的原文字。";
+    $("text-meta").textContent = textMode ? `原字体：${state.selected.font}${state.selected.font_embedded ? " · PDF 内嵌" : ""}` : `位置：${Math.round(state.add.x)}, ${Math.round(state.add.y)} pt`;
+    $("font-note").textContent = textMode ? "原字体缺字时，保留原文并提示导入完整原字体。" : "在选定位置新增文字，可换行。此操作不会移除扫描图片里的原文字。";
     $("text-content").maxLength = addMode ? 2000 : 5000;
     state.baseline = formValue();
   } else if (imageMode) {
@@ -443,12 +451,32 @@ async function applyTextChange(deleting = false) {
   buildPages([state.page]);
   await loadPage(state.page);
   $("edit-status").textContent = `修改已应用 · 尚未导出（版本 ${result.revision}）`;
-  toast(deleting ? "已删除，可以撤销。" : state.mode === "add" ? "已添加文字。" : "已替换原文字，请核对页面效果。");
+  toast(deleting ? "已删除，可以撤销。" : state.mode === "add" ? "已添加文字。" : result.notice || "已替换原文字，请核对页面效果。");
 }
 
 function applyText(deleting = false) {
   return busy(() => applyTextChange(deleting), "正在应用文字修改…");
 }
+
+$("import-font").addEventListener("click", () => $("font-file").click());
+$("font").addEventListener("change", () => {
+  const font = $("font").value;
+  $("font-note").textContent = font === "auto" ? "原字体缺字时，保留原文并提示导入完整原字体。"
+    : font === "compatible" ? "宋体仍用宋体。换用近似字体时去掉原描边。"
+    : "整段使用所选字体，不继承原有描边。";
+});
+$("font-file").addEventListener("change", ({ target }) => {
+  const file = target.files[0];
+  target.value = "";
+  if (!file || !state.doc) return;
+  return busy(async () => {
+    const result = await api("/api/font", file, { revision: state.info.revision }, true);
+    state.info = { ...state.info, ...result };
+    renderImportedFont();
+    $("form-error").hidden = true;
+    toast("已导入字体。只用原字体模式会在应用修改时核对版本和字形。");
+  }, "正在读取字体…");
+});
 
 function chooseFile(intent = "text") {
   $("pdf-file").dataset.intent = intent;
@@ -726,7 +754,7 @@ async function startStudio() {
     $("privacy-help").textContent = privacy + (online ? " 在线版单份最多 200 页，Word / 正文每次最多转换 30 页。" : "");
     if (!health.api_version) document.body.classList.add("legacy-service");
     if ((health.api_version || 1) < 3) document.body.classList.add("legacy-review");
-    if ((health.api_version || 1) < 4) {
+    if (!online && (health.api_version || 1) < 14) {
       const record = await fetch("/local-instance.json").then(r => r.json());
       if (Number.isInteger(record.port) && record.port > 0 && record.port <= 65535 && +location.port !== record.port) {
         const target = new URL(location.href);
