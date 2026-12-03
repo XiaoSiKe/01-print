@@ -61,7 +61,9 @@ def _restore_subset_cmap(buffer, traces, name, authoritative):
     try:
         with TTFont(BytesIO(buffer), recalcTimestamp=False) as font:
             glyphs = font.getGlyphOrder()
-            mapping = dict(font.getBestCmap() or {})
+            # Older FontTools raises KeyError rather than returning None for
+            # PDF font subsets that deliberately omit the cmap table.
+            mapping = dict((font.getBestCmap() if "cmap" in font else None) or {})
             authoritative = {cp: gid for cp, gid in authoritative.items() if 0 < gid < len(glyphs)}
             if "loca" in font:
                 offsets = font["loca"].locations

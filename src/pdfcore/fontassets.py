@@ -62,9 +62,27 @@ def _split_shared_glyphs(font, chars):
     font.setGlyphOrder(order)
 
 
-def subset_buffer(font, chars, *, weight=None, merge=False, update_names=False):
+def _noto_instance_names(font, family, weight):
+    """Keep the bundled font's instance names stable across FontTools versions."""
+    style = {100: "Thin", 200: "ExtraLight", 300: "Light", 400: "Regular", 500: "Medium",
+             600: "SemiBold", 700: "Bold", 800: "ExtraBold", 900: "Black"}.get(weight)
+    if style is None:
+        return
+    records = font["name"]
+    postscript = family.replace(" ", "") + "-" + style
+    if records.getDebugName(6) == postscript:
+        return
+    full = family + " " + style
+    names = {1: family if weight in (400, 700) else full, 2: "Bold" if weight == 700 else "Regular",
+             3: full, 4: full, 6: postscript, 16: family, 17: style}
+    records.names = [record for record in records.names if record.nameID not in names]
+    for index, value in names.items():
+        records.setName(value, index, 3, 1, 0x409)
+
+
+def subset_buffer(font, chars, *, weight=None, merge=False, instance_family=None):
     """A Unicode subset with all requested glyphs, or None if unavailable."""
-    cmap = font.getBestCmap()
+    cmap = font.getBestCmap() if "cmap" in font else None
     if not embeddable(font) or not cmap or not all(ord(c) in cmap for c in chars):
         return None
     options = subset.Options()
@@ -82,8 +100,10 @@ def subset_buffer(font, chars, *, weight=None, merge=False, update_names=False):
         if "wght" in axes and weight is not None:
             axis = next(a for a in font["fvar"].axes if a.axisTag == "wght")
             axes["wght"] = max(axis.minValue, min(axis.maxValue, weight))
-        instantiateVariableFont(font, axes, inplace=True, updateFontNames=update_names,
+        instantiateVariableFont(font, axes, inplace=True, updateFontNames=instance_family is not None,
                                 downgradeCFF2="CFF2" in font)
+        if instance_family:
+            _noto_instance_names(font, instance_family, axes.get("wght"))
     if merge and font["head"].unitsPerEm != 1000:
         scale_upem(font, 1000)
     _split_shared_glyphs(font, chars)
@@ -106,8 +126,8 @@ def _asset_coverage(name):
 
 def _asset_subset(name, chars, *, weight=None, merge=False):
     with TTFont(BytesIO(_asset_bytes(name)), lazy=True, recalcTimestamp=False) as font:
-        return subset_buffer(font, chars, weight=weight, merge=merge,
-                             update_names=name in (SERIF, SANS))
+        family = {SERIF: "Noto Serif SC", SANS: "Noto Sans SC"}.get(name)
+        return subset_buffer(font, chars, weight=weight, merge=merge, instance_family=family)
 
 
 def noto(text, serif, weight):
@@ -175,7 +195,7 @@ def face_count(header):
 
 def face_metadata(font):
     """Return the name and aliases of a usable, embeddable face."""
-    if "name" not in font or not font.getBestCmap() or not embeddable(font):
+    if "name" not in font or "cmap" not in font or not font.getBestCmap() or not embeddable(font):
         return None
     records = font["name"]
     name = records.getBestFullName()
