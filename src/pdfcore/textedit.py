@@ -8,21 +8,27 @@ coordinate seam (pdfapp/page_coords.py) owns rotation.
 Font rule (see CLAUDE.md): spans whose font is a standard non-embedded family
 map to a PyMuPDF base-14 code so replacement text can be reinserted
 NON-EMBEDDED — every viewer then substitutes old and new text identically.
-Embedded fonts are never reproduced; they are flagged (``embedded=True``,
-``base14=None``) for the UI's best-effort branch.
+Embedded spans are flagged (``embedded=True``, ``base14=None``). The web
+editor resolves their original outlines and glyph coverage in ``fontmatch``
+before calling ``replace_span_runs`` with concrete in-memory fonts.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import tempfile
+from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
+
+from pdfcore.pdfunicode import repair_generated_map
+from pdfcore.textappearance import TextAppearance
 
 from pdfcore.lists import (
     ListMarker,
@@ -117,6 +123,8 @@ _STRIKE_RATIO = 0.30
 class TextStyle:
     """An EXPLICIT style for inserted or replacement text (the style toolbar).
 
+    ``fontbuffer`` holds a concrete in-memory font resolved before layout;
+    its outlines are embedded without applying synthetic weight or slant.
     ``fontfile`` set means a deliberate system-font choice — embedded as a
     subset (unlike automatic matching of existing text, which never embeds;
     an explicit choice can only be honoured by embedding). ``code`` is the
@@ -143,6 +151,13 @@ class TextStyle:
     strike: bool = False
     script: int = SCRIPT_NORMAL
     embed_name: str | None = None
+    # Concrete in-memory font, resolved by the web editor before layout. This
+    # avoids writing fonts extracted from a user's PDF into shared temp files.
+    fontbuffer: bytes | None = field(default=None, repr=False)
+    font_label: str | None = None
+    appearance: TextAppearance | None = None
+    visual_yscale: float = 1.0
+    visual_baseline_delta: float = 0.0
 
 
 def _effective_size(style: TextStyle) -> float:
@@ -157,13 +172,19 @@ def _baseline_shift(style: TextStyle) -> float:
     return 0.0
 
 
-def _font_kwargs(style: TextStyle) -> dict:
+def font_kwargs(style: TextStyle, page: pymupdf.Page, text: str) -> dict:
     """insert_text/insert_textbox font arguments for a style.
 
     The alias embeds a hash of the file PATH: same-stem files from different
     directories must not collide (a colliding alias silently reuses the
     first-registered font on the page — review finding).
     """
+    if style.fontbuffer is not None:
+        alias = "mem" + hashlib.sha256(style.fontbuffer).hexdigest()[:24]
+        xref = page.insert_font(fontname=alias, fontbuffer=style.fontbuffer)
+        if any(ord(char) > 0xffff for char in text):
+            repair_generated_map(page.parent, xref)
+        return {"fontname": alias}
     if style.fontfile is None:
         return {"fontname": style.code}
     stem = re.sub(r"[^A-Za-z0-9]", "", Path(style.fontfile).stem) or "font"
@@ -172,14 +193,21 @@ def _font_kwargs(style: TextStyle) -> dict:
 
 
 def _style_label(style: TextStyle) -> str:
+    if style.fontbuffer is not None:
+        return style.font_label or pymupdf.Font(fontbuffer=style.fontbuffer).name
     return Path(style.fontfile).stem if style.fontfile else style.code
 
 
 def _style_text_width(style: TextStyle, text: str) -> float:
     size = _effective_size(style)
-    if style.fontfile is None:
-        return pymupdf.get_text_length(text, fontname=style.code, fontsize=size)
-    return pymupdf.Font(fontfile=style.fontfile).text_length(text, fontsize=size)
+    if style.fontbuffer is not None:
+        width = pymupdf.Font(fontbuffer=style.fontbuffer).text_length(text, fontsize=size)
+    elif style.fontfile is None:
+        width = pymupdf.get_text_length(text, fontname=style.code, fontsize=size)
+    else:
+        width = pymupdf.Font(fontfile=style.fontfile).text_length(text, fontsize=size)
+    ap = style.appearance
+    return width if ap is None else width * ap.xscale + len(text) * ap.tracking
 
 
 @dataclass(frozen=True)
@@ -248,7 +276,7 @@ def _layout_runs(runs: list[StyledRun], wrap_width: float | None) -> list[list[_
             if wrap_width is not None and not is_space and current and x + width > wrap_width:
                 lines.append(_finish_line(current))
                 current, x = [], 0.0
-            if is_space and not current:
+            if is_space and not current and wrap_width is not None:
                 continue  # drop leading spaces on a wrapped line
             current.append(_Fragment(token, style, x, width))
             x += width
@@ -460,6 +488,75 @@ _BASELINE_DIR = {0: (1.0, 0.0), 90: (0.0, -1.0), 180: (-1.0, 0.0), 270: (0.0, 1.
 _DESCENDER_DIR = {0: (0.0, 1.0), 90: (1.0, 0.0), 180: (0.0, -1.0), 270: (-1.0, 0.0)}
 
 
+def _opacity_name(page, stroke, fill):
+    """Register exact opacities. PyMuPDF's standard aliases round to 1%."""
+    mupdf = pymupdf.mupdf
+    pdf_page = pymupdf._as_pdf_page(page.this)
+    pdf_name = pymupdf.PDF_NAME
+    resources = mupdf.pdf_dict_get(pdf_page.obj(), pdf_name("Resources"))
+    if not resources.m_internal:
+        resources = mupdf.pdf_dict_put_dict(pdf_page.obj(), pdf_name("Resources"), 2)
+    ext = mupdf.pdf_dict_get(resources, pdf_name("ExtGState"))
+    if not ext.m_internal:
+        ext = mupdf.pdf_dict_put_dict(resources, pdf_name("ExtGState"), 2)
+    alias = "huoyeAlpha" + hashlib.sha256(repr((stroke, fill)).encode()).hexdigest()[:20]
+    if not mupdf.pdf_dict_gets(ext, alias).m_internal:
+        state = mupdf.pdf_new_dict(pdf_page.doc(), 3)
+        mupdf.pdf_dict_put_real(state, pdf_name("CA"), stroke)
+        mupdf.pdf_dict_put_real(state, pdf_name("ca"), fill)
+        mupdf.pdf_dict_puts(ext, alias, state)
+    return alias
+
+
+def _draw_fragment(page, point, frag, size, rotation):
+    style = frag.style
+    ap = style.appearance
+    kwargs = font_kwargs(style, page, frag.text)
+    sx, sy, shear = (ap.xscale, ap.yscale, ap.shear) if ap else (1.0, 1.0, 0.0)
+    native, commands = None, []
+    if ap:
+        kwargs.update(color=ap.stroke if ap.stroke is not None else ap.fill,
+                      fill=ap.fill, render_mode=ap.render_mode)
+        if ap.stroke is not None:
+            kwargs["border_width"] = ap.stroke_width / size
+            kwargs["miter_limit"] = ap.miter_limit
+            if rotation == 0 and getattr(ap, "ctm", None) and ap.text_matrix:
+                a, b, c, d = ap.ctm
+                expansion = math.sqrt(abs(a*d - b*c))
+                if expansion > 1e-6:
+                    u, v, w, z = ap.text_matrix
+                    native = (u, v, w * style.visual_yscale, z * style.visual_yscale)
+                    kwargs["morph"] = (point, pymupdf.Matrix(a, -b, c, -d, 0, 0))
+                    kwargs["border_width"] /= expansion
+            line_join = getattr(ap, "line_join", 0)
+            if line_join in (1, 2):
+                commands.append(f"{line_join} j")
+        if abs(ap.tracking) > .0001:
+            commands.append(f"{ap.tracking / sx:.8f} Tc")
+    else:
+        kwargs["color"] = srgb_to_rgb(style.color)
+    if native is None and rotation == 0 and (sx, sy * style.visual_yscale, shear) != (1, 1, 0):
+        kwargs["morph"] = (point, pymupdf.Matrix(sx, 0, shear * style.visual_yscale,
+                                                sy * style.visual_yscale, 0, 0))
+    opacity = ap and (ap.stroke_opacity, ap.fill_opacity) != (1, 1)
+    if not (native or commands or opacity):
+        return page.insert_text(point, frag.text, fontsize=size, rotate=rotation, **kwargs)
+    shape = page.new_shape()
+    count = shape.insert_text(point, frag.text, fontsize=size, rotate=rotation, **kwargs)
+    if count > 0:
+        if opacity:
+            alias = _opacity_name(page, ap.stroke_opacity, ap.fill_opacity)
+            shape.text_cont = shape.text_cont.replace("BT\n", f"/{alias} gs\nBT\n", 1)
+        if native:
+            coeffs = " ".join(f"{coord:.8f}" for coord in native)
+            shape.text_cont = re.sub(r"(?m)^1 0 0 1 ([^\n]+) Tm$",
+                                     lambda m: f"{coeffs} {m[1]} Tm", shape.text_cont, count=1)
+        if commands:
+            shape.text_cont = shape.text_cont.replace(" Tf ", " Tf " + " ".join(commands) + " ", 1)
+        shape.commit()
+    return count
+
+
 def _insert_line(
     page: pymupdf.Page,
     origin_x: float,
@@ -472,15 +569,12 @@ def _insert_line(
     for frag in fragments:
         if not frag.text:
             continue
-        shift = _baseline_shift(frag.style)
-        rc = page.insert_text(
-            (origin_x + frag.x * bx + shift * dx, baseline_y + frag.x * by + shift * dy),
-            frag.text,
-            fontsize=_effective_size(frag.style),
-            color=srgb_to_rgb(frag.style.color),
-            rotate=rotation,
-            **_font_kwargs(frag.style),
-        )
+        style = frag.style
+        ap = style.appearance
+        size = _effective_size(style)
+        shift = _baseline_shift(style) + style.visual_baseline_delta * size * (ap.yscale if ap else 1)
+        point = pymupdf.Point(origin_x + frag.x * bx + shift * dx, baseline_y + frag.x * by + shift * dy)
+        rc = _draw_fragment(page, point, frag, size, rotation)
         if rc < 1:
             raise ValueError(f"could not place text fragment {frag.text!r}")
         if frag.text.strip():
@@ -502,6 +596,79 @@ def _insert_line(
                     eff,
                     frag.style.color,
                 )
+
+
+def measure_span_runs(runs: list[StyledRun]) -> tuple[float, float, float, float]:
+    """Validate concrete single-line runs and return bounds relative to baseline.
+
+    Use the same layout and PDF writer as replacement. In particular CJK
+    predefined CMaps have different advances from Font.text_length, and a
+    subset may contain a glyph without a usable Unicode mapping.
+    """
+    lines = _layout_runs(runs, None)
+    if len(lines) != 1:
+        raise ValueError("文字需保持单行。")
+    fragments = lines[0]
+    if not fragments:
+        return (0, 0, 0, 0)
+    width = fragments[-1].x + fragments[-1].width
+    with pymupdf.open() as probe:
+        page = probe.new_page(width=max(100, width + 40), height=1000)
+        _insert_line(page, 10, 500, fragments)
+        expected = "".join(f.text for f in fragments)
+        verify_painted_text(page, expected)
+        flags = pymupdf.TEXT_INHIBIT_SPACES | pymupdf.TEXT_PRESERVE_WHITESPACE
+        written = page.get_text("text", flags=flags).rstrip("\n")
+        if written != expected:
+            raise ValueError("字体无法原样保存部分字符，请更换字体或修改文字。")
+        boxes = [s["bbox"] for b in page.get_text("dict")["blocks"]
+                 for line in b.get("lines", ()) for s in line["spans"]]
+        if not boxes:
+            raise ValueError("字体无法写入这些字符，请更换字体或修改文字。")
+        bounds = pymupdf.Rect(boxes[0])
+        for box in boxes[1:]:
+            bounds |= pymupdf.Rect(box)
+        return (bounds.x0 - 10, bounds.y0 - 500,
+                max(width, bounds.x1 - 10), bounds.y1 - 500)
+
+
+def _painted_runs(page):
+    last, last_type = None, None
+    for trace in page.get_texttrace():
+        mode = trace["type"]
+        if mode not in (0, 1) or trace["opacity"] <= 0:
+            continue
+        run = (trace["font"], trace["chars"])
+        # Fill-and-stroke text is reported as two paint passes for one glyph run.
+        if run == last and mode == 1 and last_type == 0:
+            last, last_type = None, None
+            continue
+        yield run
+        last, last_type = run, mode
+
+
+def painted_text_snapshot(page):
+    """Remember existing text draws, including annotation appearances."""
+    return Counter(_painted_runs(page))
+
+
+def verify_painted_text(page, text, previous=None):
+    """Require all non-space input to be present as painted, mapped glyphs."""
+    expected = [ord(c) for c in text if not c.isspace()]
+    original = previous.copy() if previous is not None else Counter()
+    actual = []
+    for run in _painted_runs(page):
+        if original[run]:
+            original[run] -= 1
+            continue
+        for code, glyph, *_ in run[1]:
+            if chr(code).isspace():
+                continue
+            if glyph <= 0:
+                raise ValueError("字体缺少字形，原内容已保留。")
+            actual.append(code)
+    if actual != expected:
+        raise ValueError("无法完整保存这段文字，原内容已保留。")
 
 
 def _runs_have_text(runs: list[StyledRun]) -> bool:
@@ -968,6 +1135,7 @@ def replace_span_runs(
     *,
     fill: tuple[float, float, float] | bool = False,
     exact_font: bool = True,
+    verify: bool = False,
 ) -> ReplaceResult:
     """Replace one span with RICH runs on a single line (E9).
 
@@ -1003,7 +1171,10 @@ def replace_span_runs(
     inserted = False
     overflow = False
     if any(frag.text.strip() for frag in fragments):
+        previous = painted_text_snapshot(page) if verify else None
         _insert_line(page, span.origin[0], span.origin[1], fragments, rotation=rotation)
+        if verify:
+            verify_painted_text(page, "".join(frag.text for frag in fragments), previous)
         inserted = True
         total_width = fragments[-1].x + fragments[-1].width
         # The old run's extent along ITS baseline axis (bbox height for

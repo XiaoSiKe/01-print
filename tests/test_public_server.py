@@ -1,11 +1,15 @@
 import http.client
 from http.cookies import SimpleCookie
+from io import BytesIO
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
 
 import pymupdf as fitz
+from fontTools.ttLib import TTFont
 
 from app import Handler, LocalServer, PUBLIC_DOCUMENTS, SESSION_TTL
 from editor import Editor, EditError, demo_pdf
@@ -13,7 +17,11 @@ from editor import Editor, EditError, demo_pdf
 
 class PublicServerTests(unittest.TestCase):
     def setUp(self):
-        self.server = LocalServer(("127.0.0.1", 0), Handler, "https://print.01aiedu.com")
+        font_dir = TemporaryDirectory()
+        self.addCleanup(font_dir.cleanup)
+        self.font_dir = Path(font_dir.name)
+        self.server = LocalServer(("127.0.0.1", 0), Handler, "https://print.01aiedu.com",
+                                  font_dir=self.font_dir)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.cookie = ""
@@ -27,9 +35,10 @@ class PublicServerTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         headers = {"Host": host, "Cookie": self.cookie if cookie is None else cookie}
         if body is not None:
-            headers.update({"X-Editor-Request": "1", "Origin": origin, "Content-Type": "application/json"})
+            headers.update({"X-Editor-Request": "1", "Origin": origin,
+                            "Content-Type": "application/octet-stream" if isinstance(body, bytes) else "application/json"})
         conn.request("POST" if body is not None else "GET", path,
-                     json.dumps(body).encode() if body is not None else None, headers)
+                     body if isinstance(body, bytes) or body is None else json.dumps(body).encode(), headers)
         response = conn.getresponse()
         raw = response.read()
         cookies = response.getheader("Set-Cookie")
@@ -62,6 +71,43 @@ class PublicServerTests(unittest.TestCase):
         self.assertEqual(self.request("/api/demo" + path, {}, cookie="")[0], 200)
         self.assertEqual(self.request("/api/info" + path, cookie=owner)[0], 200)
         self.assertEqual(self.request("/api/close" + path, {"revision": 0}, cookie=owner)[0], 200)
+
+    def test_private_server_font_verifies_source_and_updates_without_restart(self):
+        complete = fitz.Font("cjk").buffer
+        with fitz.open() as original:
+            page = original.new_page()
+            page.insert_font(fontname="embedded", fontbuffer=complete)
+            page.insert_text((40, 80), "活动正文", fontname="embedded")
+            original.subset_fonts()
+            source = original.tobytes()
+        status, info, _ = self.request("/api/open?name=font-sample.pdf", source)
+        self.assertEqual(status, 200)
+        q = "?doc=" + info["doc_id"]
+        _, page_info, _ = self.request("/api/page" + q)
+        item = next(item for item in page_info["objects"] if item.get("text") == "活动正文")
+        edit = {"page": 0, "id": item["id"], "revision": 0, "text": "姓名活动正文"}
+        _, message, _ = self.request("/api/text" + q, edit)
+        self.assertIn("原文未改", message["error"])
+
+        path = self.font_dir / "approved-example.ttf"
+        with TTFont(BytesIO(complete)) as different:
+            different["head"].fontRevision += .01
+            different.save(path)
+        status, _, _ = self.request("/api/text" + q, edit)
+        self.assertEqual(status, 400)
+        self.assertEqual(self.request("/api/export" + q)[1], source)
+
+        path.write_bytes(complete)
+        status, result, _ = self.request("/api/text" + q, edit)
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["exact_font"])
+        self.assertFalse(result["imported_font_names"])
+        self.assertEqual(self.request("/approved-example.ttf")[0], 404)
+        self.assertEqual(self.request("/api/font" + q, complete)[0], 400)
+        with fitz.open(stream=self.request("/api/export" + q)[1], filetype="pdf") as edited:
+            self.assertEqual(edited[0].get_text().strip(), edit["text"])
+            font_xref = edited[0].get_fonts()[0][0]
+            self.assertLess(len(edited.extract_font(font_xref)[3]), len(complete) // 2)
 
     def test_session_capacity_and_idle_cleanup(self):
         ids = [self.request("/api/demo", {})[1]["doc_id"] for _ in range(PUBLIC_DOCUMENTS)]

@@ -11,6 +11,98 @@ const root = path.resolve(__dirname, "..");
 const python = process.env.PYTHON || path.join(root, ".venv", "bin", "python");
 const sample = path.join(root, "samples", "形态研究.pdf");
 
+async function fontPreservationFlow(browser, url, dir) {
+  const source = path.join(dir, "font-subset.pdf");
+  const size = Number(execFileSync(python, ["-c", [
+    "import pymupdf as f, sys",
+    "d=f.open(); p=d.new_page()",
+    "p.insert_font(fontname='original', fontbuffer=f.Font('china-s').buffer)",
+    "p.insert_text((40,80), '中文正文 ABC', fontname='original', fontsize=15.234567)",
+    "d.subset_fonts(); d.save(sys.argv[1]); d.close()",
+    "with f.open(sys.argv[1]) as d: print(d[0].get_text('dict')['blocks'][0]['lines'][0]['spans'][0]['size'])",
+  ].join("\n"), source], { encoding: "utf8" }).trim());
+  const page = await browser.newPage({ acceptDownloads: true });
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(url);
+    await page.locator("#pdf-file").setInputFiles(source);
+    await page.waitForSelector('.object-hit[title*="中文正文"]');
+    await page.click('.object-hit[title*="中文正文"]');
+    assert.equal(Number(await page.locator("#font-size").inputValue()), size);
+    assert.equal(await page.locator("#font").inputValue(), "auto");
+    assert.match(await page.locator('#font option[value="china-ss"]').textContent(), /宋体/);
+    assert.match(await page.locator('#font option[value="china-s"]').textContent(), /黑体/);
+    await page.fill("#text-content", "正文中文 ABC");
+    const changed = page.waitForResponse(r => new URL(r.url()).pathname === "/api/text");
+    await page.click("#apply");
+    assert.equal((await (await changed).json()).exact_font, true);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.match(await page.locator("#toast").textContent(), /保留原字体/);
+    const download = page.waitForEvent("download");
+    await page.click("#export");
+    const exported = path.join(dir, "font-preserved.pdf");
+    await (await download).saveAs(exported);
+    execFileSync(python, ["-c", [
+      "import pymupdf as f, sys",
+      "with f.open(sys.argv[1]) as actual, f.open() as expected:",
+      "    p=expected.new_page(); p.insert_font(fontname='reference', fontbuffer=f.Font('china-s').buffer)",
+      "    p.insert_text((40,80), '正文中文 ABC', fontname='reference', fontsize=float(sys.argv[2]))",
+      "    clip=f.Rect(20,40,360,110); scale=f.Matrix(2,2)",
+      "    assert actual[0].get_text().strip() == '正文中文 ABC'",
+      "    assert actual[0].get_pixmap(clip=clip,matrix=scale).samples == p.get_pixmap(clip=clip,matrix=scale).samples",
+    ].join("\n"), exported, String(size)]);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    await page.click('.object-hit[title*="正文中文"]');
+    const replacement = "正文新增𠮷𰻞 ABC·€";
+    await page.fill("#text-content", replacement);
+    await page.click("#apply");
+    await page.waitForSelector("#form-error:not([hidden])");
+    assert.match(await page.locator("#form-error").textContent(), /原文未改/);
+    assert.equal(await page.locator("#text-content").inputValue(), replacement);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    await page.selectOption("#font", "compatible");
+    const fallback = page.waitForResponse(r => new URL(r.url()).pathname === "/api/text");
+    await page.click("#apply");
+    assert.equal((await (await fallback).json()).font_fallback, true);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    assert.match(await page.locator("#toast").textContent(), /整段统一使用/);
+    assert.equal(await page.getByRole("button", { name: `修改：${replacement}`, exact: true }).count(), 1);
+    const fallbackDownload = page.waitForEvent("download");
+    await page.click("#export");
+    const fallbackPdf = path.join(dir, "one-font.pdf");
+    await (await fallbackDownload).saveAs(fallbackPdf);
+    execFileSync(python, ["-c", [
+      "import pymupdf as f, sys",
+      "with f.open(sys.argv[1]) as d:",
+      "    p = d[0]; assert p.get_text().strip() == sys.argv[2]",
+      "    traces = p.get_texttrace()",
+      "    assert len(traces) == 1, traces",
+      "    assert traces[0]['type'] == 0 and not traces[0]['flags'] & 16",
+    ].join("\n"), fallbackPdf, replacement]);
+    await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    if (!process.env.PUBLIC_ORIGIN) {
+      const font = path.join(dir, "original-full.ttf");
+      execFileSync(python, ["-c", "import sys,pymupdf as f; from pathlib import Path; Path(sys.argv[1]).write_bytes(f.Font('cjk').buffer)", font]);
+      await page.locator("#pdf-file").setInputFiles(source);
+      await page.getByRole("button", { name: "修改：中文正文 ABC", exact: true }).click();
+      assert(await page.locator("#import-font").isVisible());
+      const imported = page.waitForResponse(r => new URL(r.url()).pathname === "/api/font");
+      await page.locator("#font-file").setInputFiles(font);
+      assert.equal((await imported).status(), 200);
+      await page.waitForFunction(() => !document.body.classList.contains("busy"));
+      assert.match(await page.locator("#custom-font-option").textContent(), /Droid Sans Fallback/);
+      await page.fill("#text-content", "姓名中文 ABC");
+      const originalFont = page.waitForResponse(r => new URL(r.url()).pathname === "/api/text");
+      await page.click("#apply");
+      assert.equal((await (await originalFont).json()).exact_font, true);
+      await page.waitForFunction(() => !document.body.classList.contains("busy"));
+    }
+    await page.click("#close");
+  } finally {
+    await page.close();
+  }
+}
+
 async function experienceFlow(browser, url, dir) {
   const page = await browser.newPage({ acceptDownloads: true });
   let acceptLeave = false;
@@ -123,7 +215,7 @@ async function uploadAndProxyErrors(browser, url) {
   page.on("dialog", dialog => dialog.accept());
   try {
     await page.route("**/api/health", route => route.fulfill({ json: {
-      mode: "online", max_upload_mb: 20, api_version: 5,
+      mode: "online", max_upload_mb: 20, api_version: 14,
     } }));
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector("#upload-limit").textContent === "最大 20 MB");
@@ -262,7 +354,7 @@ async function run() {
     assert(await page.locator(".header .brand-light").isVisible());
     assert.match(await page.locator('.header .brand-light img:visible').getAttribute("src"), /huoye-(lockup|name)-black\.svg/);
     assert((await page.locator(".header .brand-light").boundingBox()).width >= 180);
-    assert.equal(await page.locator('.community-credit').getAttribute('href'), 'https://club.01aiedu.com/');
+    assert.equal(await page.locator('.home-foot img[src*="horizontal-"]').count(), 0);
     assert.equal(await page.locator('.author-credit img').getAttribute('alt'), '零一扬头像');
     await click("#theme-toggle");
     await page.reload();
@@ -435,11 +527,12 @@ async function run() {
     assert.equal(await page.locator("#page-image").evaluate(img => getComputedStyle(img).filter), "none");
     await click("#close");
     await uploadAndProxyErrors(browser, url);
+    await fontPreservationFlow(browser, url, dir);
     await experienceFlow(browser, url, dir);
     await previewRecovery(browser, url);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    console.log("浏览器验证通过：说明、示例、原文修改、换图、增删旋转页、新增中文、撤销重做、刷新恢复、下载回读、文件选择、中英文 OCR 转 Word、合并、调序、选页 PDF、TXT、PNG、横版标识与主题记忆、跨页查找、批注读写、连续页码、首页快捷入口及窄屏布局。全部网页请求均在本机。");
+    console.log("浏览器验证通过：页脚 Logo 移除、原字体保留、精确字号、缺字提示、导出字体像素对比、说明、示例、原文修改、换图、增删旋转页、新增中文、撤销重做、刷新恢复、下载回读、文件选择、中英文 OCR 转 Word、合并、调序、选页 PDF、TXT、PNG、主题记忆、跨页查找、批注读写、连续页码、首页快捷入口及窄屏布局。全部网页请求均在本机。");
   } finally {
     if (browser) await browser.close();
     server.kill();

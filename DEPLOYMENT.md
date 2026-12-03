@@ -11,11 +11,11 @@
 - Nginx：`/etc/nginx/conf.d/023-01-huoye.conf` 与 `/etc/nginx/snippets/01-huoye-proxy.conf`。
 - HTTPS 证书：`/etc/letsencrypt/live/print.01aiedu.com/`；ACME 目录 `/var/lib/01-huoye/acme`。
 
-仓库名称为 `01-print`；服务器沿用已有的 `01-huoye` 资源名称，避免改名影响现有服务与证书。配置样本位于 [deploy](deploy/)。部署只操作上述独立资源。同机社区、Shadow、建筑图谱和其他网站使用各自的发布流程。
+仓库名称为 `01-print`；服务器沿用已有的 `01-huoye` 资源名称，避免改名影响现有服务与证书。配置样本位于 [deploy](deploy/)。服务器原字体库的默认目录是 `/var/lib/01-huoye/fonts`，独立于发布目录。部署只操作上述独立资源。同机社区、Shadow、建筑图谱和其他网站使用各自的发布流程。
 
 ## 安装
 
-服务器需要 Python 3.10+、Python venv、Nginx 和 Certbot。在发布目录的 `.venv` 安装 `requirements.txt`，将应用、静态文件、`src/pdfcore`、示例、模型和许可证复制到新的发布目录。目录由管理员持有、运行用户只读；不上传本机 `.venv`、`node_modules` 或 `static/local-instance.json`。
+服务器支持 Python 3.10 或以上版本，新安装建议使用 Python 3.12。还需 Python venv、Nginx 和 Certbot。在发布目录的 `.venv` 安装 `requirements.txt`，将应用、静态文件、`src/pdfcore`、示例和完整的 `resources/` 目录复制到新的发布目录，其中包含 OCR 模型、字体和许可证。目录由管理员持有，运行用户只读。本机的 `.venv`、`node_modules` 和 `static/local-instance.json` 留在本机。
 
 先设置域名解析，以仅包含 80 端口与 ACME 路径的临时配置申请证书；证书签发后安装完整 Nginx 配置和 systemd 单元：
 
@@ -30,6 +30,18 @@ nginx -t && systemctl reload nginx
 ```
 
 公共模式必须显式指定 `--public-origin https://print.01aiedu.com`，不会改为监听公网网卡，不允许任意 Host 或跨站写入。Certbot 沿用服务器的定时续期；将 `deploy/01-huoye-cert-reload.sh` 以 0755 安装到 `/etc/letsencrypt/renewal-hooks/deploy/01-huoye.sh`，只在本域名证书续期成功后检查并平滑加载 Nginx。
+
+## 后台原字体库
+
+管理员可在 `/var/lib/01-huoye/fonts` 放入已获准用于本服务并嵌入客户 PDF 的 TTF、OTF 或 TTC。运行账户只读，字库无需随应用发布，也没有公开上传或下载接口。单文件最多 32 MB，目录为平级结构。用不同文件名保存各版本，服务会按字体内部名称、版本和共有字形寻找可验证的原版。放入或用原子重命名替换文件后，下次匹配即可生效。测试或自定义部署可用 `--font-dir` 指定其他私有目录。
+
+```sh
+install -d -o root -g 01huoye -m 0750 /var/lib/01-huoye/fonts
+# 将已授权文件安装在此目录，归属 root:01huoye、权限 0640。
+# 记录来源、版本和 SHA-256。原始字体文件不要提交到开源仓库。
+```
+
+原字体途径包括 PDF 内嵌字形、后台已授权字体，以及能通过原字形比对的随附开源 Noto 字体。通过后只把本次用到的字形写入导出 PDF；无法核验时，「只用原字体」会保留原文。
 
 ## 发布与回退
 

@@ -133,20 +133,16 @@ body.dragging .welcome-spread, body.dragging .document-area { outline: 2px dashe
 .sample-open span { font-size: 17px; }
 .sample:hover .sample-open { text-decoration: underline; text-underline-offset: 4px; }
 .home-foot {
-  border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: flex-end;
   padding: 20px 0; font-size: 12px; color: var(--muted);
 }
 .home-foot span { gap: 7px; }
 .home-foot a { text-decoration: none; }
 .privacy-note { margin: 18px 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
-.community-credit { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
-.community-credit img { display: block; width: 156px; height: auto; }
-.community-credit .brand-dark, [data-theme="dark"] .community-credit .brand-light { display: none; }
-[data-theme="dark"] .community-credit .brand-dark { display: inline; }
 .project-credit, .author-credit { display: flex; align-items: center; gap: 12px; }
 .project-credit { gap: 22px; }
 .author-credit img { border-radius: 50%; object-fit: cover; filter: grayscale(1); }
-@media (max-width: 760px) { .home-foot { flex-wrap: wrap; gap: 20px; } .community-credit { gap: 12px; } }
+@media (max-width: 760px) { .home-foot { flex-wrap: wrap; gap: 20px; } }
 dialog { width: min(460px, 90vw); padding: 28px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); }
 dialog::backdrop { background: var(--backdrop); }
 .dialog-heading { justify-content: space-between; }
